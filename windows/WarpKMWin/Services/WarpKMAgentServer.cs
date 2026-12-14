@@ -1233,7 +1233,7 @@ public sealed class WarpKMAgentServer : IDisposable
             {
                 bridge_up = _vm.Usb4BridgeUp,
                 cable_linked = _vm.Usb4CableLinked,
-                peer_reachable = snap.Paths.TryGetValue(TransportTag.Usb4, out var uPath) && uPath.IsAlive,
+                peer_reachable = snap.Paths.TryGetValue(TransportTag.Usb4, out var uPath) && uPath.IsBidiAlive,
                 status = _vm.Usb4StatusText
             },
             safety = new
@@ -1454,9 +1454,9 @@ public sealed class WarpKMAgentServer : IDisposable
         var usb4 = SystemHelpers.DetectUsb4Status(cfg.Usb4PeerIp);
         var snap = _vm.Udp.GetSnapshot();
         var pxSnap = _vm.Udp.GetPixelSnapshot();
-        bool usb4PeerAlive = snap.Paths.TryGetValue(TransportTag.Usb4, out var uPath) && uPath.IsAlive;
-        bool lanAlive = snap.Paths.TryGetValue(TransportTag.Lan, out var lPath) && lPath.IsAlive;
-        bool tsAlive = snap.Paths.TryGetValue(TransportTag.Tailscale, out var tPath) && tPath.IsAlive;
+        bool usb4PeerAlive = snap.Paths.TryGetValue(TransportTag.Usb4, out var uPath) && uPath.IsBidiAlive;
+        bool lanAlive = snap.Paths.TryGetValue(TransportTag.Lan, out var lPath) && lPath.IsBidiAlive;
+        bool tsAlive = snap.Paths.TryGetValue(TransportTag.Tailscale, out var tPath) && tPath.IsBidiAlive;
         var issues = new List<string>();
         if (!_vm.Udp.IsListening) issues.Add("UDP WKM1 socket is not bound on port 48890.");
         if (!_vm.IsElevated) issues.Add("WarpKMWin is not elevated; UAC/Administrator windows may block Win32 input injection (UIPI).");

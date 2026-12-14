@@ -421,7 +421,7 @@ struct WarpKMPopoverView: View {
 
                 // USB4 / Thunderbolt Direct status row
                 HStack(spacing: 6) {
-                    let usb4PeerAlive = model.paths[.usb4]?.isAlive == true
+                    let usb4PeerAlive = model.paths[.usb4]?.isBidiAlive == true
                     Circle()
                         .fill(model.usb4Status.bridgeUp
                               ? (usb4PeerAlive ? Color.green : Color.yellow)
@@ -711,7 +711,7 @@ struct WarpKMPopoverView: View {
 
     private func pathChip(tag: TransportTag) -> some View {
         let info = model.paths[tag]
-        let alive = info?.isAlive == true
+        let alive = info?.isBidiAlive == true
         let isSelected = model.activeTransport == tag
         let band = LatencyBand.classify(rttMs: info?.lastRttMs, alive: alive)
         let rttStr = info?.lastRttMs.map { String(format: "%.1fms", $0) } ?? (alive ? "up" : "offline")

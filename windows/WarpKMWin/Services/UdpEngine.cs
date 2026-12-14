@@ -411,7 +411,7 @@ public sealed class UdpEngine : IDisposable
     {
         lock (_stateLock)
         {
-            return _paths.TryGetValue(tag, out var p) && p.IsAlive;
+            return _paths.TryGetValue(tag, out var p) && p.IsBidiAlive;
         }
     }
 
@@ -503,14 +503,15 @@ public sealed class UdpEngine : IDisposable
         pkt[21] = 0;
         BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(22, 2), normPos);
         var sa = GetTargetSocketAddress(target);
-        if (sa == null) return;
-        RawSend(pkt, sa);
+        if (sa != null) RawSend(pkt, sa);
+        // 3 redundant copies (0ms, 1ms, 3ms); fan out retries across all alive routes for this target
+        // (same sessionId+seq, deduplicated on receiver) so an asymmetric route drop never traps the cursor.
         _ = Task.Run(async () =>
         {
             await Task.Delay(1);
-            RawSend(pkt, sa);
+            SendToAllAliveTarget(pkt, target);
             await Task.Delay(2);
-            RawSend(pkt, sa);
+            SendToAllAliveTarget(pkt, target);
         });
     }
 
@@ -632,7 +633,8 @@ public sealed class UdpEngine : IDisposable
     {
         Span<byte> pkt = stackalloc byte[20];
         WkmProto.EncodeHeader(pkt, WkmProto.MsgReleaseAll, NextSeq(), WkmProto.MonotonicNowNs(), SessionId);
-        SendToTarget(pkt, target);
+        var resolvedTarget = target ?? (RemoteTarget)_activeControlTargetVolatile;
+        SendToAllAliveTarget(pkt, resolvedTarget);
     }
 
     public void SendClipboardText(string text, RemoteTarget? target = null)
@@ -678,15 +680,23 @@ public sealed class UdpEngine : IDisposable
         if (sa != null) RawSend(pkt, sa);
     }
 
-    private void SendToAllAliveMac(ReadOnlySpan<byte> pkt)
+    private void SendToAllAliveMac(ReadOnlySpan<byte> pkt) => SendToAllAliveTarget(pkt, RemoteTarget.Mac);
+
+    private void SendToAllAliveTarget(ReadOnlySpan<byte> pkt, RemoteTarget target)
     {
         List<SocketAddress> targets;
         lock (_stateLock)
         {
-            targets = _paths.Values.Where(p => p.IsAlive).Select(p => p.SocketAddress).ToList();
+            var table = target == RemoteTarget.Pixel ? _pixelPaths : _paths;
+            var cfgIps = target == RemoteTarget.Pixel ? _pixelConfiguredIps : _configuredIps;
+            targets = table.Values.Where(p => p.IsBidiAlive).Select(p => p.SocketAddress).ToList();
             if (targets.Count == 0)
             {
-                foreach (var ipStr in _configuredIps.Values)
+                targets = table.Values.Where(p => p.IsAlive).Select(p => p.SocketAddress).ToList();
+            }
+            if (targets.Count == 0)
+            {
+                foreach (var ipStr in cfgIps.Values)
                 {
                     if (IPAddress.TryParse(ipStr, out var ip))
                         targets.Add(new IPEndPoint(ip, WkmProto.DefaultPort).Serialize());
@@ -873,14 +883,37 @@ public sealed class UdpEngine : IDisposable
             switch (_preference)
             {
                 case TransportPreference.Auto:
-                    // Prefer freshly-responding routes (<2.0s) in priority order so wireless stalls
-                    // fail over cleanly before the 4.0s expiry / safety heartbeat cutoff fires.
+                    // Strictly prefer bidirectionally-verified routes (PONG / HELLO_ACK) in priority order
+                    // so one-way asymmetric blackholes (e.g. firewall drop or VPN route hijack receiving only
+                    // inbound HELLO beacons) never steal active transport from a working bidirectional path.
                     foreach (var cand in AutoPriorityOrder)
                     {
-                        if (_paths.TryGetValue(cand, out var p) && p.IsFresh)
+                        if (_paths.TryGetValue(cand, out var p) && p.IsBidiFresh)
                         {
                             macChosen = cand;
                             break;
+                        }
+                    }
+                    if (!macChosen.HasValue)
+                    {
+                        foreach (var cand in AutoPriorityOrder)
+                        {
+                            if (_paths.TryGetValue(cand, out var p) && p.IsBidiAlive)
+                            {
+                                macChosen = cand;
+                                break;
+                            }
+                        }
+                    }
+                    if (!macChosen.HasValue)
+                    {
+                        foreach (var cand in AutoPriorityOrder)
+                        {
+                            if (_paths.TryGetValue(cand, out var p) && p.IsFresh)
+                            {
+                                macChosen = cand;
+                                break;
+                            }
                         }
                     }
                     if (!macChosen.HasValue)
@@ -915,9 +948,13 @@ public sealed class UdpEngine : IDisposable
                 (_paths.TryGetValue(TransportTag.Usb4, out var pu) && pu.IsAlive ? 1 : 0) |
                 (_paths.TryGetValue(TransportTag.Lan, out var pl) && pl.IsAlive ? 2 : 0) |
                 (_paths.TryGetValue(TransportTag.Tailscale, out var pt) && pt.IsAlive ? 4 : 0);
+            int macBidiMask =
+                (pu != null && pu.IsBidiAlive ? 1 : 0) |
+                (pl != null && pl.IsBidiAlive ? 2 : 0) |
+                (pt != null && pt.IsBidiAlive ? 4 : 0);
             var activeInfo = macChosen.HasValue && _paths.TryGetValue(macChosen.Value, out var ap) ? ap : null;
             var band = LatencyClassifier.Classify(activeInfo?.LastRttMs, activeInfo?.IsAlive == true);
-            string macKey = $"{(byte?)macChosen ?? 0}|{macAliveMask}|{(int)band}";
+            string macKey = $"{(byte?)macChosen ?? 0}|{macAliveMask}|{macBidiMask}|{(int)band}";
             bool macChanged = macKey != _lastNotifiedPathKey;
             if (macChanged) _lastNotifiedPathKey = macKey;
             if (_uiVisible || macChanged)
@@ -930,10 +967,32 @@ public sealed class UdpEngine : IDisposable
             {
                 foreach (var cand in PixelPriorityOrder)
                 {
-                    if (_pixelPaths.TryGetValue(cand, out var pp) && pp.IsFresh)
+                    if (_pixelPaths.TryGetValue(cand, out var pp) && pp.IsBidiFresh)
                     {
                         pxChosen = cand;
                         break;
+                    }
+                }
+                if (!pxChosen.HasValue)
+                {
+                    foreach (var cand in PixelPriorityOrder)
+                    {
+                        if (_pixelPaths.TryGetValue(cand, out var pp) && pp.IsBidiAlive)
+                        {
+                            pxChosen = cand;
+                            break;
+                        }
+                    }
+                }
+                if (!pxChosen.HasValue)
+                {
+                    foreach (var cand in PixelPriorityOrder)
+                    {
+                        if (_pixelPaths.TryGetValue(cand, out var pp) && pp.IsFresh)
+                        {
+                            pxChosen = cand;
+                            break;
+                        }
                     }
                 }
                 if (!pxChosen.HasValue)
@@ -1019,6 +1078,7 @@ public sealed class UdpEngine : IDisposable
                     if (_pendingProbes.TryRemove(seq, out var probe))
                     {
                         bool needNotify = false;
+                        var nowUtc = DateTime.UtcNow;
                         lock (_stateLock)
                         {
                             if (probe.Target == RemoteTarget.Pixel)
@@ -1028,9 +1088,10 @@ public sealed class UdpEngine : IDisposable
                                 {
                                     var prevBand = LatencyClassifier.Classify(pinfo.LastRttMs, true);
                                     var nextBand = LatencyClassifier.Classify(rttMs, true);
-                                    if (!pinfo.LastRttMs.HasValue || prevBand != nextBand || _uiVisible || _pixelActiveTag != probe.Tag) needNotify = true;
+                                    if (!pinfo.LastRttMs.HasValue || !pinfo.IsBidiFresh || prevBand != nextBand || _uiVisible || _pixelActiveTag != probe.Tag) needNotify = true;
                                     pinfo.LastRttMs = rttMs;
-                                    pinfo.LastSeenUtc = DateTime.UtcNow;
+                                    pinfo.LastSeenUtc = nowUtc;
+                                    pinfo.LastBidiSeenUtc = nowUtc;
                                 }
                             }
                             else
@@ -1040,9 +1101,10 @@ public sealed class UdpEngine : IDisposable
                                 {
                                     var prevBand = LatencyClassifier.Classify(info.LastRttMs, true);
                                     var nextBand = LatencyClassifier.Classify(rttMs, true);
-                                    if (!info.LastRttMs.HasValue || prevBand != nextBand || _uiVisible || (_preference == TransportPreference.Auto && _activeTag != probe.Tag)) needNotify = true;
+                                    if (!info.LastRttMs.HasValue || !info.IsBidiFresh || prevBand != nextBand || _uiVisible || (_preference == TransportPreference.Auto && _activeTag != probe.Tag)) needNotify = true;
                                     info.LastRttMs = rttMs;
-                                    info.LastSeenUtc = DateTime.UtcNow;
+                                    info.LastSeenUtc = nowUtc;
+                                    info.LastBidiSeenUtc = nowUtc;
                                 }
                             }
                         }
@@ -1122,18 +1184,22 @@ public sealed class UdpEngine : IDisposable
                     var tag = ClassifyTransport(srcIp, wireTag);
 
                     WarpRole myRole;
+                    var nowUtcHello = DateTime.UtcNow;
+                    bool isHelloAck = msgType == WkmProto.MsgHelloAck;
                     lock (_stateLock)
                     {
                         if (isPixelSender)
                         {
                             double? existingRtt = _pixelPaths.TryGetValue(tag, out var ex) ? ex.LastRttMs : null;
+                            DateTime existingBidi = ex != null ? ex.LastBidiSeenUtc : DateTime.MinValue;
                             _pixelPaths[tag] = new PeerPathInfo
                             {
                                 Tag = tag,
                                 Ip = srcIp,
                                 Port = src.Port,
                                 EndPoint = src,
-                                LastSeenUtc = DateTime.UtcNow,
+                                LastSeenUtc = nowUtcHello,
+                                LastBidiSeenUtc = isHelloAck ? nowUtcHello : existingBidi,
                                 LastRttMs = existingRtt,
                                 ScreenW = sw,
                                 ScreenH = sh,
@@ -1147,13 +1213,15 @@ public sealed class UdpEngine : IDisposable
                         else
                         {
                             double? existingRtt = _paths.TryGetValue(tag, out var ex) ? ex.LastRttMs : null;
+                            DateTime existingBidi = ex != null ? ex.LastBidiSeenUtc : DateTime.MinValue;
                             _paths[tag] = new PeerPathInfo
                             {
                                 Tag = tag,
                                 Ip = srcIp,
                                 Port = src.Port,
                                 EndPoint = src,
-                                LastSeenUtc = DateTime.UtcNow,
+                                LastSeenUtc = nowUtcHello,
+                                LastBidiSeenUtc = isHelloAck ? nowUtcHello : existingBidi,
                                 LastRttMs = existingRtt,
                                 ScreenW = sw,
                                 ScreenH = sh,

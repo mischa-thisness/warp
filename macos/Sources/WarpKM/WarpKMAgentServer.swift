@@ -926,7 +926,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
                     "bridge_up": model.usb4Status.bridgeUp,
                     "cable_linked": model.usb4Status.cableLinked,
                     "service_disabled": model.usb4Status.serviceDisabled,
-                    "peer_reachable": model.udp.activePathSnapshot().paths[.usb4]?.isAlive == true,
+                    "peer_reachable": model.udp.activePathSnapshot().paths[.usb4]?.isBidiAlive == true,
                     "local_ip": model.usb4Status.localIP ?? "",
                     "interface": model.usb4Status.interfaceName
                 ],
@@ -1073,9 +1073,9 @@ final class WarpKMAgentServer: @unchecked Sendable {
         return onMain { model -> [String: Any] in
             let usb4 = UDPEngine.detectUSB4Status(expectedPeerIP: model.usb4PeerIP)
             let snap = model.udp.activePathSnapshot()
-            let usb4PeerAlive = snap.paths[.usb4]?.isAlive == true
-            let lanAlive = snap.paths[.lan]?.isAlive == true
-            let tsAlive = snap.paths[.tailscale]?.isAlive == true
+            let usb4PeerAlive = snap.paths[.usb4]?.isBidiAlive == true
+            let lanAlive = snap.paths[.lan]?.isBidiAlive == true
+            let tsAlive = snap.paths[.tailscale]?.isBidiAlive == true
             var issues: [String] = []
             if !stats.listening { issues.append("UDP WKM1 socket is not bound on port 48890.") }
             if !model.hasAccessibility { issues.append("macOS Accessibility permission is not granted for WarpKM.app.") }

@@ -178,7 +178,7 @@ cmd_install() {
     <string>/Library/Preferences/SystemConfiguration/preferences.plist</string>
   </array>
   <key>StartInterval</key>
-  <integer>300</integer>
+  <integer>30</integer>
   <key>ThrottleInterval</key>
   <integer>5</integer>
   <key>StandardOutPath</key>

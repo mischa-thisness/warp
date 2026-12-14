@@ -9,6 +9,7 @@ struct PeerPathInfo: Identifiable {
     var port: UInt16
     var addr: sockaddr_in
     var lastSeen: Date
+    var lastBidiSeen: Date = .distantPast
     var lastRttMs: Double?
     var screenW: Int
     var screenH: Int
@@ -24,6 +25,14 @@ struct PeerPathInfo: Identifiable {
 
     var isFresh: Bool {
         Date().timeIntervalSince(lastSeen) < 2.0
+    }
+
+    var isBidiAlive: Bool {
+        Date().timeIntervalSince(lastBidiSeen) < 5.0
+    }
+
+    var isBidiFresh: Bool {
+        Date().timeIntervalSince(lastBidiSeen) < 3.0
     }
 
     var osName: String {
@@ -366,9 +375,12 @@ final class UDPEngine {
         pkt[20] = edge.rawValue
         pkt[21] = 0
         writeU16LE(&pkt, 22, normPos)
+        // Send immediately on active path, then fan out redundant retries across all alive routes
+        // for this target (same sessionID+seq, deduplicated on receiver) so an asymmetric route
+        // drop can never trap the cursor on the remote host.
         sendToTarget(pkt, target: resolvedTarget)
-        ioQueue.asyncAfter(deadline: .now() + .milliseconds(1)) { [weak self] in self?.sendToTarget(pkt, target: resolvedTarget) }
-        ioQueue.asyncAfter(deadline: .now() + .milliseconds(3)) { [weak self] in self?.sendToTarget(pkt, target: resolvedTarget) }
+        ioQueue.asyncAfter(deadline: .now() + .milliseconds(1)) { [weak self] in self?.sendToAllAlive(pkt, target: resolvedTarget) }
+        ioQueue.asyncAfter(deadline: .now() + .milliseconds(3)) { [weak self] in self?.sendToAllAlive(pkt, target: resolvedTarget) }
     }
 
     func socketStats() -> (listening: Bool, port: UInt16, txPackets: Int64, rxPackets: Int64) {
@@ -527,11 +539,15 @@ final class UDPEngine {
     }
 
     func sendReleaseAll(target: RemoteTarget? = nil) {
-        withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 20) { buf in
-            guard let ptr = buf.baseAddress else { return }
-            encodeHeaderPtr(ptr, type: WKMProto.msgReleaseAll)
-            sendToTargetUnsafe(ptr, count: 20, targetOverride: target)
+        let resolvedTarget: RemoteTarget
+        if let t = target {
+            resolvedTarget = t
+        } else {
+            stateLock.lock(); resolvedTarget = activeControlTarget; stateLock.unlock()
         }
+        var pkt = [UInt8](repeating: 0, count: 20)
+        encodeHeader(&pkt, type: WKMProto.msgReleaseAll)
+        sendToAllAlive(pkt, target: resolvedTarget)
     }
 
     private func utf8PrefixSafe(_ text: String, maxBytes: Int) -> [UInt8] {
@@ -626,18 +642,32 @@ final class UDPEngine {
         }
     }
 
-    private func sendToAllAlive(_ pkt: [UInt8]) {
+    private func sendToAllAlive(_ pkt: [UInt8], target: RemoteTarget = .legion) {
         stateLock.lock()
         let fd = sockFD
-        var addrs = paths.values.filter { $0.isAlive }.map { $0.addr }
+        let pref = preference
+        let sfd = serialFD
+        let table = (target == .pixel) ? pixelPaths : paths
+        let cfg = (target == .pixel) ? pixelConfiguredIPs : configuredIPs
+        var addrs = table.values.filter { $0.isBidiAlive }.map { $0.addr }
         if addrs.isEmpty {
-            for ip in configuredIPs.values where !ip.isEmpty {
+            addrs = table.values.filter { $0.isAlive }.map { $0.addr }
+        }
+        if addrs.isEmpty {
+            for ip in cfg.values where !ip.isEmpty {
                 if let a = makeSockAddr(ip: ip, port: WKMProto.defaultPort) {
                     addrs.append(a)
                 }
             }
         }
         stateLock.unlock()
+        if target == .legion && pref == .usbHID && sfd >= 0 {
+            pkt.withUnsafeBufferPointer { bp in
+                guard let base = bp.baseAddress else { return }
+                writeSerialFramedUnsafe(fd: sfd, base: base, count: bp.count)
+            }
+            return
+        }
         pkt.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.baseAddress else { return }
             for a in addrs {
@@ -802,12 +832,29 @@ final class UDPEngine {
         var chosen: TransportTag? = nil
         switch pref {
         case .auto:
-            // Prefer freshly-responding routes (<2.0s) in priority order so wireless stalls
-            // fail over cleanly before the 4.0s expiry / safety heartbeat cutoff fires.
+            // Strictly prefer bidirectionally-verified routes (PONG / HELLO_ACK) in priority order
+            // so one-way asymmetric blackholes (e.g. firewall drop or VPN route hijack receiving only
+            // inbound HELLO beacons) never steal active transport from a working bidirectional path.
             for candidate in [TransportTag.usb4, .lan, .tailscale] {
-                if let p = paths[candidate], p.isFresh {
+                if let p = paths[candidate], p.isBidiFresh {
                     chosen = candidate
                     break
+                }
+            }
+            if chosen == nil {
+                for candidate in [TransportTag.usb4, .lan, .tailscale] {
+                    if let p = paths[candidate], p.isBidiAlive {
+                        chosen = candidate
+                        break
+                    }
+                }
+            }
+            if chosen == nil {
+                for candidate in [TransportTag.usb4, .lan, .tailscale] {
+                    if let p = paths[candidate], p.isFresh {
+                        chosen = candidate
+                        break
+                    }
                 }
             }
             if chosen == nil {
@@ -834,9 +881,25 @@ final class UDPEngine {
         var pxChosen: TransportTag? = nil
         if pixelEnabled {
             for candidate in [TransportTag.lan, .tailscale] {
-                if let p = pixelPaths[candidate], p.isAlive {
+                if let p = pixelPaths[candidate], p.isBidiFresh {
                     pxChosen = candidate
                     break
+                }
+            }
+            if pxChosen == nil {
+                for candidate in [TransportTag.lan, .tailscale] {
+                    if let p = pixelPaths[candidate], p.isBidiAlive {
+                        pxChosen = candidate
+                        break
+                    }
+                }
+            }
+            if pxChosen == nil {
+                for candidate in [TransportTag.lan, .tailscale] {
+                    if let p = pixelPaths[candidate], p.isAlive {
+                        pxChosen = candidate
+                        break
+                    }
                 }
             }
         }
@@ -909,25 +972,37 @@ final class UDPEngine {
                     let now = Date()
 
                     if benchID == self.probeBenchID || benchID == self.pixelProbeBenchID {
+                        var shouldRecompute = false
                         self.stateLock.lock()
                         if let (target, tag, _) = self.pendingProbes.removeValue(forKey: seq) {
                             if target == .pixel {
                                 self.lastPixelRxDate = now
                                 if var info = self.pixelPaths[tag] {
+                                    if info.lastRttMs == nil || !info.isBidiFresh || self.pixelActiveTag != tag {
+                                        shouldRecompute = true
+                                    }
                                     info.lastRttMs = rttMs
                                     info.lastSeen = now
+                                    info.lastBidiSeen = now
                                     self.pixelPaths[tag] = info
                                 }
                             } else {
                                 self.lastLegionRxDate = now
                                 if var info = self.paths[tag] {
+                                    if info.lastRttMs == nil || !info.isBidiFresh || (self.preference == .auto && self.activeTag != tag) {
+                                        shouldRecompute = true
+                                    }
                                     info.lastRttMs = rttMs
                                     info.lastSeen = now
+                                    info.lastBidiSeen = now
                                     self.paths[tag] = info
                                 }
                             }
                         }
                         self.stateLock.unlock()
+                        if shouldRecompute {
+                            self.recomputeActivePath()
+                        }
                     } else {
                         self.stateLock.lock()
                         if self.isPixelSenderLocked(srcAddr: senderAddr) {
@@ -979,6 +1054,7 @@ final class UDPEngine {
                     let tag = self.classifyTransport(ip: srcIP, wireTag: wireTag)
                     let now = Date()
 
+                    let isHelloAck = (msgType == WKMProto.msgHelloAck)
                     var restartedTarget: RemoteTarget? = nil
                     self.stateLock.lock()
                     let isPixel = (osCode == 4)
@@ -990,12 +1066,14 @@ final class UDPEngine {
                         if peerSession != 0 { self.lastPixelSessionID = peerSession }
                         self.lastPixelRxDate = now
                         let existingRtt = self.pixelPaths[tag]?.lastRttMs
+                        let existingBidi = self.pixelPaths[tag]?.lastBidiSeen ?? .distantPast
                         self.pixelPaths[tag] = PeerPathInfo(
                             tag: tag,
                             ip: srcIP,
                             port: srcPort,
                             addr: senderAddr,
                             lastSeen: now,
+                            lastBidiSeen: isHelloAck ? now : existingBidi,
                             lastRttMs: existingRtt,
                             screenW: w,
                             screenH: h,
@@ -1012,12 +1090,14 @@ final class UDPEngine {
                         if peerSession != 0 { self.lastLegionSessionID = peerSession }
                         self.lastLegionRxDate = now
                         let existingRtt = self.paths[tag]?.lastRttMs
+                        let existingBidi = self.paths[tag]?.lastBidiSeen ?? .distantPast
                         self.paths[tag] = PeerPathInfo(
                             tag: tag,
                             ip: srcIP,
                             port: srcPort,
                             addr: senderAddr,
                             lastSeen: now,
+                            lastBidiSeen: isHelloAck ? now : existingBidi,
                             lastRttMs: existingRtt,
                             screenW: w,
                             screenH: h,

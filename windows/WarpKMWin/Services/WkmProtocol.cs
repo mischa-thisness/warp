@@ -571,6 +571,7 @@ public sealed class PeerPathInfo
     public IPEndPoint EndPoint { get; init; } = new(IPAddress.Loopback, WkmProto.DefaultPort);
     public SocketAddress SocketAddress => _socketAddress ??= EndPoint.Serialize();
     public DateTime LastSeenUtc { get; set; }
+    public DateTime LastBidiSeenUtc { get; set; }
     public double? LastRttMs { get; set; }
     public int ScreenW { get; set; }
     public int ScreenH { get; set; }
@@ -580,6 +581,8 @@ public sealed class PeerPathInfo
 
     public bool IsAlive => (DateTime.UtcNow - LastSeenUtc).TotalSeconds < 4.0;
     public bool IsFresh => (DateTime.UtcNow - LastSeenUtc).TotalSeconds < 2.0;
+    public bool IsBidiAlive => LastBidiSeenUtc != DateTime.MinValue && (DateTime.UtcNow - LastBidiSeenUtc).TotalSeconds < 5.0;
+    public bool IsBidiFresh => LastBidiSeenUtc != DateTime.MinValue && (DateTime.UtcNow - LastBidiSeenUtc).TotalSeconds < 3.5;
 
     public string OsName => OsCode switch
     {
@@ -598,6 +601,7 @@ public sealed class PeerPathInfo
         Port = Port,
         EndPoint = EndPoint,
         LastSeenUtc = LastSeenUtc,
+        LastBidiSeenUtc = LastBidiSeenUtc,
         LastRttMs = LastRttMs,
         ScreenW = ScreenW,
         ScreenH = ScreenH,
