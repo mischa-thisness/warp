@@ -27,6 +27,7 @@ public partial class App : System.Windows.Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        InstallExceptionHandlers();
 
         if (e.Args.Length > 0 && string.Equals(e.Args[0], "--mcp", StringComparison.OrdinalIgnoreCase))
         {
@@ -75,15 +76,21 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        bool startHidden = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase)
+                                        || a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+
         _singleInstanceMutex = new Mutex(true, MutexName, out bool createdNew);
         if (!createdNew)
         {
-            try
+            if (!startHidden)
             {
-                using var existing = EventWaitHandle.OpenExisting(WakeEventName);
-                existing.Set();
+                try
+                {
+                    using var existing = EventWaitHandle.OpenExisting(WakeEventName);
+                    existing.Set();
+                }
+                catch { }
             }
-            catch { }
             Shutdown();
             return;
         }
@@ -91,7 +98,7 @@ public partial class App : System.Windows.Application
         _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
         _wakeRegistration = ThreadPool.RegisterWaitForSingleObject(
             _wakeEvent,
-            (_, _) => Dispatcher.BeginInvoke(() => _window?.ShowFlyout(_trayHost?.TryGetAnchorPoint())),
+            (_, _) => Dispatcher.BeginInvoke(() => ShowFlyoutSafe(_trayHost?.TryGetAnchorPoint())),
             null,
             Timeout.Infinite,
             executeOnlyOnce: false);
@@ -105,13 +112,12 @@ public partial class App : System.Windows.Application
         _trayHost = new TrayIconHost(initialHicon, "WarpKM — Dual-Host KVM", BuildContextMenu());
         _trayHost.LeftClicked += anchor =>
         {
-            if (_window == null || _window.WasJustHidden) return;
-            _window.ToggleFlyout(anchor);
+            if (_window is { IsClosed: false, WasJustHidden: true }) return;
+            ToggleFlyoutSafe(anchor);
         };
         _trayHost.HotkeyPressed += anchor =>
         {
-            if (_window == null) return;
-            _window.ToggleFlyout(anchor);
+            ToggleFlyoutSafe(anchor);
         };
 
         _vm.TrayNeedsUpdate += UpdateTrayVisuals;
@@ -120,12 +126,62 @@ public partial class App : System.Windows.Application
         UpdateTrayVisuals();
         WriteStartupDiagnostics();
 
-        bool startHidden = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase)
-                                        || a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
         if (!startHidden)
         {
-            _window.ShowFlyout(_trayHost.TryGetAnchorPoint());
+            ShowFlyoutSafe(_trayHost.TryGetAnchorPoint());
         }
+    }
+
+    private void InstallExceptionHandlers()
+    {
+        DispatcherUnhandledException += (_, exArgs) =>
+        {
+            SystemHelpers.Log($"[ui] Unhandled dispatcher exception: {exArgs.Exception}");
+            if (exArgs.Exception is not OutOfMemoryException and not StackOverflowException)
+                exArgs.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, exArgs) =>
+            SystemHelpers.Log($"[fatal] Unhandled domain exception (terminating={exArgs.IsTerminating}): {exArgs.ExceptionObject}");
+        TaskScheduler.UnobservedTaskException += (_, exArgs) =>
+        {
+            SystemHelpers.Log($"[task] Unobserved task exception: {exArgs.Exception}");
+            exArgs.SetObserved();
+        };
+    }
+
+    private WarpKMWindow? EnsureWindow()
+    {
+        if (_vm == null) return null;
+        if (_window == null || _window.IsClosed)
+            _window = new WarpKMWindow(_vm);
+        return _window;
+    }
+
+    private void ShowFlyoutSafe(System.Drawing.Point? anchorPhysical = null)
+    {
+        var win = EnsureWindow();
+        if (win == null) return;
+        try
+        {
+            win.ShowFlyout(anchorPhysical);
+        }
+        catch (InvalidOperationException ex)
+        {
+            SystemHelpers.Log($"[ui] Recreating closed WarpKMWindow: {ex.Message}");
+            if (_vm == null) return;
+            _window = new WarpKMWindow(_vm);
+            _window.ShowFlyout(anchorPhysical);
+        }
+    }
+
+    private void ToggleFlyoutSafe(System.Drawing.Point? anchorPhysical = null)
+    {
+        var win = EnsureWindow();
+        if (win == null) return;
+        if (win.IsVisible)
+            win.HideFlyout();
+        else
+            ShowFlyoutSafe(anchorPhysical);
     }
 
     private void OnUserPreferenceChanged(object? sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
@@ -141,6 +197,7 @@ public partial class App : System.Windows.Application
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             _themeHooked = false;
         }
+        try { _window?.ForceClose(); } catch { }
         try { _wakeRegistration?.Unregister(null); } catch { }
         try { _wakeEvent?.Dispose(); } catch { }
         try { _trayHost?.Dispose(); } catch { }
@@ -166,7 +223,7 @@ public partial class App : System.Windows.Application
         {
             Font = new System.Drawing.Font("Segoe UI", 9.5f, System.Drawing.FontStyle.Bold)
         };
-        openItem.Click += (_, _) => _window?.ShowFlyout(_trayHost?.TryGetAnchorPoint());
+        openItem.Click += (_, _) => ShowFlyoutSafe(_trayHost?.TryGetAnchorPoint());
         menu.Items.Add(openItem);
         menu.Items.Add(new WinForms.ToolStripSeparator());
 
@@ -423,7 +480,7 @@ public partial class App : System.Windows.Application
         }
         finally
         {
-            win.Close();
+            win.ForceClose();
         }
     }
 
@@ -434,7 +491,7 @@ public partial class App : System.Windows.Application
         {
             using var vm = new WarpViewModel(Dispatcher, startEngine: false);
             var win = new WarpKMWindow(vm);
-            win.Close();
+            win.ForceClose();
             using var bmp = TrayIconRenderer.RenderBitmap(32, true, false, LatencyBand.Fast, false);
 
             var report = new

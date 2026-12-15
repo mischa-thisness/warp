@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
@@ -11,9 +12,13 @@ namespace WarpKMWin.UI;
 public partial class WarpKMWindow : Window
 {
     private readonly WarpViewModel _vm;
+    private readonly Action _layoutHandler;
+    private bool _allowClose;
     private DateTime _lastHiddenAt = DateTime.MinValue;
     private DateTime _lastShownAt = DateTime.MinValue;
     private System.Drawing.Point? _lastAnchorPhysical;
+
+    public bool IsClosed { get; private set; }
 
     public WarpKMWindow(WarpViewModel vm)
     {
@@ -21,15 +26,17 @@ public partial class WarpKMWindow : Window
         _vm = vm;
         DataContext = _vm;
 
-        _vm.LayoutNeedsUpdate += () => Dispatcher.BeginInvoke(() =>
+        _layoutHandler = () => Dispatcher.BeginInvoke(() =>
         {
+            if (IsClosed || !IsVisible) return;
             MainScroll.ScrollToTop();
             PositionNearTray(_lastAnchorPhysical);
         });
-        SizeChanged += (_, _) => { if (IsVisible) PositionNearTray(_lastAnchorPhysical); };
+        _vm.LayoutNeedsUpdate += _layoutHandler;
+        SizeChanged += (_, _) => { if (!IsClosed && IsVisible) PositionNearTray(_lastAnchorPhysical); };
         Deactivated += (_, _) =>
         {
-            if (IsVisible && !_vm.InspectInputEnabled && (DateTime.UtcNow - _lastShownAt).TotalMilliseconds > 450)
+            if (!IsClosed && IsVisible && !_vm.InspectInputEnabled && (DateTime.UtcNow - _lastShownAt).TotalMilliseconds > 450)
             {
                 HideFlyout();
             }
@@ -38,14 +45,40 @@ public partial class WarpKMWindow : Window
 
     public bool WasJustHidden => (DateTime.UtcNow - _lastHiddenAt).TotalMilliseconds < 250;
 
+    public void ForceClose()
+    {
+        _allowClose = true;
+        if (!IsClosed) Close();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (!_allowClose)
+        {
+            e.Cancel = true;
+            HideFlyout();
+            return;
+        }
+        base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        IsClosed = true;
+        _vm.LayoutNeedsUpdate -= _layoutHandler;
+        base.OnClosed(e);
+    }
+
     public void ToggleFlyout(System.Drawing.Point? anchorPhysical = null)
     {
+        if (IsClosed) return;
         if (IsVisible) HideFlyout();
         else ShowFlyout(anchorPhysical);
     }
 
     public void ShowFlyout(System.Drawing.Point? anchorPhysical = null)
     {
+        if (IsClosed) return;
         _lastAnchorPhysical = anchorPhysical;
         _lastShownAt = DateTime.UtcNow;
         _vm.SetFlyoutVisible(true);
@@ -58,6 +91,7 @@ public partial class WarpKMWindow : Window
 
     public void HideFlyout()
     {
+        if (IsClosed) return;
         _lastHiddenAt = DateTime.UtcNow;
         _vm.SetFlyoutVisible(false);
         Hide();

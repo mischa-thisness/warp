@@ -44,6 +44,7 @@ public sealed class TrayIconHost : IDisposable
     private const uint MOD_CONTROL = 0x0002;
     private const uint MOD_NOREPEAT = 0x4000;
     private const uint VK_W = 0x57;
+    private const uint MSGFLT_ALLOW = 1;
 
     private readonly HwndSource _hwndSource;
     private readonly uint _taskbarCreatedMsg;
@@ -76,6 +77,8 @@ public sealed class TrayIconHost : IDisposable
             WindowStyle = unchecked((int)0x80000000) // WS_POPUP
         };
         _hwndSource = new HwndSource(parameters);
+        if (_taskbarCreatedMsg != 0)
+            ChangeWindowMessageFilterEx(_hwndSource.Handle, _taskbarCreatedMsg, MSGFLT_ALLOW, IntPtr.Zero);
         _hwndSource.AddHook(WndProc);
 
         RegisterIcon();
@@ -287,6 +290,9 @@ public sealed class TrayIconHost : IDisposable
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterWindowMessageW(string lpString);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ChangeWindowMessageFilterEx(IntPtr hwnd, uint message, uint action, IntPtr pChangeFilterStruct);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
