@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-warpkm_mcp.py — Universal Zero-Dependency Stdio & Streamable HTTP MCP Server for WarpKM (v0.6.0).
+warpkm_mcp.py — Universal Zero-Dependency Stdio & Streamable HTTP MCP Server for WarpKM (v0.6.1).
 
 Pure Python 3.9+ stdlib (zero pip packages required). Works on macOS, Windows 11, Linux, and Android Termux:
   1. Fast Path (Live Desktop App / Go Peer): Proxies MCP JSON-RPC 2.0 to the embedded Streamable HTTP MCP
@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 SERVER_NAME = "warpkm"
-SERVER_VERSION = "0.6.0"
+SERVER_VERSION = "0.6.1"
 DEFAULT_MCP_PORT = 18433
 WKM_MAGIC = 0x574B  # "WK"
 WKM_VERSION = 1

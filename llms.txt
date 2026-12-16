@@ -1,6 +1,6 @@
-# WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.6.0)
+# WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.6.1)
 
-> Ultra-low-latency 26-byte binary UDP WKM1 KVM (`UDP :48890`) and reliable authenticated `WKC1` TCP `:48891` text/image clipboard sync across macOS (`WarpKM.app`), Windows 11 (`WarpKMWin`), Linux, and Android (`/dev/uhid` Go peer), with automatic USB4/TB4 → LAN → Tailscale failover and embedded Streamable HTTP MCP, stdio MCP, REST API v1, OpenAPI 3.1, and real-time SSE.
+> Ultra-low-latency 26-byte binary UDP WKM1 KVM (`UDP :48890`) and reliable authenticated `WKC1` TCP `:48891` text/image clipboard sync across macOS (`WarpKM.app`), Windows 11 (`WarpKMWin`), Linux, and Android (`/dev/uhid` Go peer), featuring automatic bidirectionally verified USB4/TB4 → LAN → Tailscale failover (asymmetric blackhole immunity), multi-path `LEAVE`/`RELEASE_ALL` fan-out for zero-trap cursor return, hardened Windows close-to-hide flyout & UIPI `TaskbarCreated` tray auto-recovery, and embedded Streamable HTTP MCP, stdio MCP, REST API v1, OpenAPI 3.1, and real-time SSE.
 
 ## Quick AI Agent Connection
 
@@ -12,8 +12,13 @@
 - **Live SSE State Stream:** `http://127.0.0.1:18433/api/v1/events`
 - **Agent Discovery Manifest:** `http://127.0.0.1:18433/.well-known/agent.json`
 
+## Transport & Runtime Reliability (`v0.6.1`)
+- **Bidirectional Path Verification (Asymmetric Blackhole Immunity):** Per-route bidirectional liveness (`LastBidiSeenUtc` / `lastBidiSeen`, updated strictly on `PONG` and `HELLO_ACK`, never on one-way `HELLO` beacons) ensures `Auto` transport selection (`USB4 > LAN > Tailscale`) and `usb4.peer_reachable` telemetry cannot be hijacked by one-way asymmetric firewall or VPN/Tailscale route blackholes.
+- **Multi-Path `LEAVE`/`RELEASE_ALL` Fan-Out:** `SendLeave` retries (1 ms / 3 ms, deduplicated `(sessionId, seq)`) and `SendReleaseAll` fan out across all alive routes for the target peer to guarantee cursor return even if the active route drops mid-session; macOS `dev.warpkm.usb4-autoip.plist` guards `10.99.99.0/30 -> bridge0` every 30 s.
+- **Windows Flyout, UIPI Tray & Deploy Hardening:** `WarpKMWindow` intercepts `OnClosing` to hide instead of disposing under `ShutdownMode="OnExplicitShutdown"` (with `EnsureWindow()` / `ShowFlyoutSafe()` automatic recreation), `TrayIconHost` allows `TaskbarCreated` through UIPI via `ChangeWindowMessageFilterEx` to auto-recover elevated tray icons after `explorer.exe` restarts, and `windows/build.ps1` performs elevation-aware scheduled-task deployment sync without disrupting a live elevated tray instance.
+
 ## MCP Tools (10)
-- `warp_status` (read-only): Active target node, local role, active transport route (USB4/LAN/Tailscale), live RTT ms, live USB4/TB4 bridge & peer reachability telemetry, packet stats, paused/locked state, safety flags
+- `warp_status` (read-only): Active target node, local role, active transport route (USB4/LAN/Tailscale), live RTT ms, live bidirectionally verified USB4/TB4 bridge & peer reachability telemetry, packet stats, paused/locked state, safety flags
 - `warp_list_peers` (read-only): All configured peers, USB4/LAN/Tailscale routes, edge assignments, portal geometry, reachability & RTT
 - `warp_switch_target`: Switch active keyboard/mouse target to `local` or any configured peer by name/ID
 - `warp_control`: `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer`
@@ -40,6 +45,6 @@
 - [mcp/README.md](mcp/README.md): Client setup snippets, REST/SSE API, schemas, and safety guardrails
 - [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md): Portable cross-agent skill instructions
 - [AGENTS.md](AGENTS.md): Workspace map, wire/agent ports, and verification commands for coding agents
-- [CHANGELOG.md](CHANGELOG.md): Release history and unreleased changes
+- [CHANGELOG.md](CHANGELOG.md): Release history (`v0.5.0` through `v0.6.1`)
 - [config/config.example.json](config/config.example.json): Shared `~/.config/warpkm/config.json` schema
 - [SECURITY.md](SECURITY.md): Security architecture, peer allowlists, `WKC1` replay defense, and zero-hijack guardrails

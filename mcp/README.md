@@ -1,4 +1,4 @@
-# MCP & AI Agent Integration (`warpkm` v0.6.0)
+# MCP & AI Agent Integration (`warpkm` v0.6.1)
 
 `warpkm` ships with an embedded **Streamable HTTP MCP, REST v1, OpenAPI 3.1, and SSE KVM control plane** (`127.0.0.1:18433`). Across macOS (`WarpKM.app`), Windows 11 (`WarpKMWin.exe`), Linux/Android (`warpkm-peer`), and Python (`mcp/warpkm_mcp.py`), it exposes:
 

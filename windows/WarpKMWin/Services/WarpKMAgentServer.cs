@@ -20,7 +20,7 @@ namespace WarpKMWin.Services;
 public sealed class WarpKMAgentServer : IDisposable
 {
     public const string ServerName = "warpkm";
-    public const string ServerVersion = "0.6.0";
+    public const string ServerVersion = "0.6.1";
     public const int DefaultPort = 18433;
 
     private static readonly HashSet<string> SupportedProtocols = new(StringComparer.Ordinal)
@@ -1600,7 +1600,7 @@ public sealed class WarpKMAgentServer : IDisposable
         {
             title = "WarpKM Local Agent & MCP API",
             version = ServerVersion,
-            description = "Zero-cloud local HTTP API & Streamable HTTP MCP server for WarpKM multi-peer KVM."
+            description = "Direct loopback HTTP API & Streamable HTTP MCP server for WarpKM multi-peer KVM."
         },
         servers = new[] { new { url = $"http://127.0.0.1:{port}" } },
         paths = new Dictionary<string, object>

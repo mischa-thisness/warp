@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-16
+
 ### Added
 - **macOS USB4 / Thunderbolt 4 Auto-IP & Route Guard (`macos/scripts/warpkm-usb4-autoip.sh`, `macos/launchdaemons/dev.warpkm.usb4-autoip.plist`):** Symmetric macOS companion to Windows' `warpkm-usb4-autoip.ps1`. Ensures the macOS `Thunderbolt Bridge` network service stays enabled at static `10.99.99.1/30` (no router), applies `mtu 9000` and `net.inet.tcp.tso=0` to avoid asymmetric `bridge0` TX stalls, guards the `10.99.99.0/30` route against VPN/Tailscale exit-node hijacks, clears stale static host routes, and supports `--status`, `--install`, and `--uninstall`.
 
@@ -25,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Windows Downstream `WH_MOUSE_LL` Keepalive During Remote Control (`Win32InputController.cs`):** Emits a ~1 Hz absolute zero-movement synthetic mouse keepalive (`MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` at the parked cursor coordinate) while actively forwarding physical input to a remote peer (stopping 1.5 s after input ceases so Windows idle/sleep timers remain exact). Passes straight through WarpKM's `LLMHF_INJECTED` guard to downstream hooks so background input watchdogs (such as dictation apps) never falsely detect hook silence, re-arm ahead of WarpKM, or hijack remote modifier keys.
 
 ### Changed
+- **Documentation, AI Discovery & `v0.6.1` Runtime/MCP Alignment:** Updated `README.md`, `llms.txt`, `AGENTS.md`, `mcp/README.md`, `mcp/warpkm_mcp.py`, `WarpKMAgentServer.cs`, `WarpKMWin.csproj`, `peer/mcp_server.go`, `macos/Sources/WarpKM/Protocol.swift`, and `macos/Info.plist` to `v0.6.1`, documenting bidirectional path verification, multi-path `LEAVE`/`RELEASE_ALL` fan-out, and Windows flyout/UIPI tray recovery, and scrubbing marketing copy from OpenAPI metadata and issue templates.
 - **Unified `0.6.0` Runtime & Documentation Alignment:** Aligned runtime version strings (`WarpKMWin.csproj`, `WarpKMAgentServer.cs`, `macos/Info.plist`, `Protocol.swift`, `mcp/warpkm_mcp.py`, `peer/mcp_server.go`) and repository docs (`README.md`, `llms.txt`, `mcp/README.md`, `SECURITY.md`, `skills/warpkm/SKILL.md`, `AGENTS.md`) to `v0.6.0`, including `WKC1` security details and USB4/TB4 auto-IP diagnostics guidance.
 - **OLED × Google Neon Visual Rebrand & Technical Copy Polish (`README.md`, `docs/assets/`, `llms.txt`, `SECURITY.md`, `mcp/README.md`, `skills/`):** Regenerated hero banner, GitHub social preview, luminous vector icon, architecture blueprint, and showcase frames in true `#000000` OLED Neon styling, and refined repo descriptions, badges, and docs to focus on concrete engineering specifications and technical differentiators.
 
@@ -40,7 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Cross-OS `WKC1` Clipboard Sync (`6215b4c`):** Added authenticated TCP `:48891` (`WKC1`) cross-OS clipboard synchronization across macOS, Windows, Android, and the Go peer daemon.
 
 ### Changed
-- **Documentation & Sovereign Studio Visuals (`84e66ed`, `ca3030a`, `a2f0fcb`):** Updated `README.md` security model and Sovereign Studio visuals (hero banner, schematics, screenshots, and social preview).
+- **Documentation & Visual Assets (`84e66ed`, `ca3030a`, `a2f0fcb`):** Updated `README.md` security model and visual-suite assets (hero banner, schematics, screenshots, and social preview).
 
 ## [v0.5.0] — 2026-11-29
 

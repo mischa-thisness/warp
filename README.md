@@ -4,7 +4,7 @@
 </p>
 <!-- oled-neon:hero:end -->
 
-# WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.6.0)
+# WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.6.1)
 
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/warpkm?style=flat-square)](https://github.com/mischa-thisness/warpkm/releases)
 [![CI](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml/badge.svg)](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml)
@@ -42,16 +42,19 @@ Licensed under the [MIT License](LICENSE).
 - **26-Byte Binary UDP Wire Protocol (`WKM1`, `UDP :48890`) + Real-Time `WKC1` Clipboard Sync (`TCP :48891`):**
   - Zero JSON on the input hot path, zero TCP head-of-line stalls, monotonic `uint32` sequence ordering, peer-restart detection, 3× redundant `ENTER`/`LEAVE` edge handoffs, DSCP EF (`0xB8`) QoS tagging for Wi-Fi WMM priority, and strict configured-peer source-IP allowlisting on `UDP :48890`.
   - **Cross-OS `WKC1` Clipboard Sync (`TCP :48891`):** Native real-time text (up to `4 MiB` UTF-8) and PNG/TIFF image (up to `16 MiB`) sync across `WarpKM.app` (`ClipboardSyncService.swift`), `WarpKMWin` (`ClipboardSyncService.cs`), Android (`WarpKMClipBridge.java` + `warpkm_clip.dex`), Go (`peer/clip_sync.go`), and standalone Python stdlib (`mcp/warpkm_clipd.py`) — with USB4 → LAN → Tailscale failover, ACK verification, echo/loop prevention, strict peer-IP allowlist, and constant-time HMAC-SHA256 + `±60 s` timestamp replay defense.
-- **Multi-Transport Auto-Failover:**
+- **Multi-Transport Auto-Failover with Bidirectional Path Verification & Multi-Path `LEAVE`/`RELEASE_ALL` Fan-Out (`v0.6.1`):**
   1. **USB4 / Thunderbolt 4 Direct** (`10.99.99.1 ↔ 10.99.99.2`, ~0.65 ms p50 RTT, 0.05 ms jitter at 1000 Hz)
   2. **Local Network (Wi-Fi / Ethernet)** (e.g., `192.168.1.20 ↔ 192.168.1.21 ↔ 192.168.1.30`)
   3. **Tailscale Mesh** (e.g., `100.64.0.20 ↔ 100.64.0.21 ↔ 100.64.0.30`)
+  - **Asymmetric Blackhole Immunity:** `Auto` transport selection tracks per-route bidirectional liveness (`LastBidiSeenUtc` / `lastBidiSeen`, updated strictly on `PONG` and `HELLO_ACK`, never on unsolicited one-way `HELLO` beacons), preventing one-way asymmetric routes (dual-homed firewall drops or VPN/Tailscale exit-node route hijacks on `bridge0`) from hijacking `active_transport` or falsely reporting `usb4.peer_reachable: true`.
+  - **Zero-Trap Cursor Return & Fast USB4 Route Recovery:** `LEAVE` retries (1 ms / 3 ms, carrying the same deduplicated `(sessionId, seq)`) and `RELEASE_ALL` fan out across all alive routes for the target peer so a dropped active route mid-session cannot trap the cursor, while the macOS USB4 LaunchDaemon guards `10.99.99.0/30 -> bridge0` every `30 s`.
 - **Simultaneous 3-Node Edge Portals & Android `/dev/uhid` Peer:**
   - Millimeter-accurate physical desk edge placement across multi-monitor macOS, Windows 11, and Android (`/dev/uhid` `BUS_USB` virtual mouse + boot keyboard daemon) with automatic ADB daemon bootstrapping.
 - **Full Windows ↔ macOS Feature Parity:**
   - Unified 4-tab dark flyout (`Control`, `Bindings`, `Latency`, `Tuning`), 5-pill transport bar, interactive drag-to-align desk canvas, and dual-target Latency & Jitter Lab.
   - Global flyout toggle (`Ctrl + Opt + W` on macOS / `Ctrl + Alt + W` on Windows) and hardware panic release (`Ctrl + Opt + Cmd + Esc` / `Ctrl + Alt + Win + Esc`).
   - Zero-allocation lock-free input hooks (`WH_MOUSE_LL`/`WH_KEYBOARD_LL` + Raw Input on Windows; dual `CGEventTap` + `CGWarp` spike shield on macOS), bidirectional media keys, smooth wheel scrolling, and UTF-8 boundary-safe clipboard sync.
+  - **Hardened Windows Flyout Lifecycle, UIPI Tray Auto-Recovery & Safe Redeploy (`v0.6.1`):** Intercepts `Alt+F4` / `WM_CLOSE` (`OnClosing`) to hide instead of permanently disposing the WPF flyout (with `EnsureWindow()` / `ShowFlyoutSafe()` automatic recreation), permits `TaskbarCreated` across UIPI via `ChangeWindowMessageFilterEx` so an elevated `WarpKMWin` tray icon automatically re-registers after `explorer.exe` restarts, and synchronizes elevated `-RestartTray` deployments cleanly in `windows/build.ps1` without disrupting a live elevated instance from non-elevated runs.
 
 ---
 
@@ -179,7 +182,7 @@ warpkm/
 ├── windows/
 │   ├── WarpKMWin/            # Native .NET 8 WPF Fluent 2 KVM host/client + embedded MCP (:18433) & --mcp stdio
 │   ├── scripts/              # warpkm-usb4-autoip.ps1 (configurable USB4/TB4 P2P auto-IP)
-│   └── build.ps1             # Single-command publish & optional \WarpKM-Peer tray restart
+│   └── build.ps1             # Elevation-aware publish, scheduled-task sync & safe \WarpKM-Peer tray restart
 ├── peer/                     # Zero-dependency Go peer agent (Android UHID / Linux / headless Windows)
 │   ├── android_clip/         # Android WarpKMClipBridge.java + DEX clipboard observer
 │   ├── android_uhid.go       # Android /dev/uhid virtual HID keyboard+mouse daemon
@@ -241,7 +244,7 @@ cd warpkm/macos
 ./build.sh
 open /Applications/WarpKM.app
 ```
-> **Automatic USB4 / Thunderbolt 4 Direct Link (`~0.65 ms`):** Keep **Transport** set to **`Auto`** (`USB4 → LAN → Tailscale`) on both hosts so WarpKM automatically upgrades to USB4 whenever a TB4/USB4 cable is plugged in and fails over seamlessly when unplugged. On macOS, run `sudo ./macos/scripts/warpkm-usb4-autoip.sh --install` once to keep **Thunderbolt Bridge** enabled at `10.99.99.1/30` (with jumbo MTU 9000, `tso=0`, and VPN route guarding); on Windows, run `windows/scripts/warpkm-usb4-autoip.ps1` (or elevated `WarpKMWin`) to auto-assign `10.99.99.2/30`.
+> **Automatic USB4 / Thunderbolt 4 Direct Link (`~0.65 ms`):** Keep **Transport** set to **`Auto`** (`USB4 → LAN → Tailscale`) on both hosts so WarpKM automatically upgrades to bidirectionally verified USB4 whenever a TB4/USB4 cable is plugged in and fails over seamlessly when unplugged. On macOS, run `sudo ./macos/scripts/warpkm-usb4-autoip.sh --install` once to keep **Thunderbolt Bridge** enabled at `10.99.99.1/30` (with jumbo MTU 9000, `tso=0`, and a 30 s VPN route-guard interval); on Windows, run `windows/scripts/warpkm-usb4-autoip.ps1` (or elevated `WarpKMWin`) to auto-assign `10.99.99.2/30`.
 >
 > **macOS Accessibility TCC Note:** `macos/build.sh` automatically signs with an installed `Apple Development:` identity (or `WARPKM_CODESIGN_IDENTITY`) to preserve macOS Accessibility TCC trust across rebuilds. If falling back to ad-hoc signing (`-`), rebuilding `/Applications/WarpKM.app` changes its CDHash and requires re-enabling `WarpKM.app` in **System Settings → Privacy & Security → Accessibility**. To rebuild only the Android UHID Go binary without touching `WarpKM.app`:
 > ```bash
