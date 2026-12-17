@@ -781,7 +781,7 @@ final class AppModel: ObservableObject {
               exit 2
             fi
             BIN=""
-            for cand in "$HOME/.warpkm/warpkm-android" "$HOME/Projects/warpkm/dist/warpkm-android" "$BUNDLE_DIR/../../dist/warpkm-android"; do
+            for cand in "$HOME/.warpkm/warpkm-android" "$HOME/Projects/warp/dist/warpkm-android" "$HOME/Projects/warpkm/dist/warpkm-android" "$BUNDLE_DIR/../../dist/warpkm-android"; do
               if [ -f "$cand" ]; then
                 BIN="$cand"
                 break
