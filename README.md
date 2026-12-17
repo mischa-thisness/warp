@@ -15,7 +15,7 @@
 
 Unified, direct-transport desk and room fabric consolidating **Inputs** (`WarpKM`), **Displays** (`DeskLux`), **Sound** (`Sonos Beam`), and **Room Lights & Safety-Locked Smart Plugs** (`Home Assistant`) into a single native application and AI-agent control plane across **Windows 11 (`WarpKMWin`)**, **macOS (`WarpKM.app`)**, **Omarchy / NullG Linux (`x86_64` & `aarch64`)**, **always-on headless Linux server nodes (`warpd` + `warpd-zima.service`)**, and **Pixel / Android (`/dev/uhid`)**.
 
-[Four Isolated Pillars](#four-isolated-pillars) · [3-Worker Real-Time Architecture](#3-worker-real-time-isolation) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Repository Layout](#repository-layout) · [Quick Start](#quick-start) · [Configuration](#configuration-configwarpkmconfigjson) · [Security Model](#security-model) · [Documentation](#documentation)
+[Four Isolated Pillars](#four-isolated-pillars) · [3-Worker Real-Time Architecture](#3-worker-real-time-isolation) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Repository Layout](#repository-layout) · [Quick Start](#quick-start) · [Configuration](#configuration-configwarpkmconfigjson) · [Security Model](#security-model) · [Documentation](#documentation) · [Changelog](CHANGELOG.md)
 
 Licensed under the [MIT License](LICENSE).
 
