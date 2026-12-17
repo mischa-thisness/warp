@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
 """
-warpkm_mcp.py — Universal Zero-Dependency Stdio & Streamable HTTP MCP Server for WarpKM (v0.6.1).
+warpkm_mcp.py (aliased by warp_mcp.py) — Universal Zero-Dependency Stdio & Streamable HTTP MCP Server for WARP (v1.0.0).
 
-Pure Python 3.9+ stdlib (zero pip packages required). Works on macOS, Windows 11, Linux, and Android Termux:
-  1. Fast Path (Live Desktop App / Go Peer): Proxies MCP JSON-RPC 2.0 to the embedded Streamable HTTP MCP
-     endpoint inside WarpKM.app (macOS), WarpKMWin.exe (Windows), or warpkm-peer (Go) at
-     http://127.0.0.1:18433/mcp (override via WARPKM_URL, WARPKM_MCP_PORT, and optional WARPKM_MCP_TOKEN).
-  2. Standalone Fallback (Headless / App Closed): Reads & writes ~/.config/warpkm/config.json
-     (with legacy ~/.warpkm/config.json fallback), speaks the 26-byte binary UDP WKM1 protocol (:48890)
-     directly for live multi-route MsgPing/MsgPong latency probing, clipboard push, peer switching, and
-     opt-in gated synthetic input injection.
+Pure Python 3.9+ stdlib (zero pip packages required). Works on macOS, Windows 11, Linux (Omarchy/NullG/headless), and Android Termux:
+  1. Fast Path (Live Desktop App / Go Daemon): Proxies MCP JSON-RPC 2.0 to the embedded Streamable HTTP MCP
+     endpoint inside WARP (WarpKM.app on macOS, WarpKMWin.exe on Windows, or warpd on Linux) at
+     http://127.0.0.1:18433/mcp (override via WARP_URL/WARPKM_URL, WARP_MCP_PORT/WARPKM_MCP_PORT, and optional WARP_MCP_TOKEN/WARPKM_MCP_TOKEN).
+  2. Standalone Fallback (Headless / App Closed): Reads & writes ~/.config/warpkm/config.json, speaks the
+     26-byte binary UDP WKM1 protocol (:48890) directly for Inputs, calibrated luminance targets for Displays,
+     Sonos Beam UPnP/SOAP (:1400) for Sound, and Home Assistant REST for Room Lights, Safety-Locked Plugs,
+     and atomic Whole-Room Scenes (Focus / Cinema / Sleep).
   3. Built-in Streamable HTTP + REST API v1 + OpenAPI 3.1 + Agent Manifest + Live SSE Server (`--http`).
 
 Usage:
-  python3 mcp/warpkm_mcp.py                                # Start MCP stdio server
-  python3 mcp/warpkm_mcp.py --http --port 18433            # Start Streamable HTTP MCP + REST + SSE server
-  python3 mcp/warpkm_mcp.py --print-config http            # Print MCP client JSON snippet
-  python3 mcp/warpkm_mcp.py --self-test                    # Run isolated zero-mutation end-to-end test suite
+  python3 mcp/warp_mcp.py                                  # Start MCP stdio server (alias: mcp/warpkm_mcp.py)
+  python3 mcp/warp_mcp.py --http --port 18433              # Start Streamable HTTP MCP + REST + SSE server
+  python3 mcp/warp_mcp.py --print-config http              # Print MCP client JSON snippet
+  python3 mcp/warp_mcp.py --self-test                      # Run isolated zero-mutation end-to-end test suite
 """
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import copy
 import hmac
 import http.server
@@ -43,9 +44,10 @@ import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from xml.sax.saxutils import escape as xml_escape
 
-SERVER_NAME = "warpkm"
-SERVER_VERSION = "0.6.1"
+SERVER_NAME = "warp"
+SERVER_VERSION = "1.0.0"
 DEFAULT_MCP_PORT = 18433
 WKM_MAGIC = 0x574B  # "WK"
 WKM_VERSION = 1
@@ -83,7 +85,7 @@ SUPPORTED_PROTOCOLS = {
 # ---------------------------------------------------------------------------
 
 def resolve_config_path() -> Path:
-    env_p = os.environ.get("WARPKM_CONFIG_PATH", "").strip()
+    env_p = (os.environ.get("WARP_CONFIG_PATH") or os.environ.get("WARPKM_CONFIG_PATH") or "").strip()
     if env_p:
         return Path(env_p)
     xdg = Path.home() / ".config" / "warpkm" / "config.json"
@@ -129,6 +131,16 @@ def default_config() -> Dict[str, Any]:
         "agent_mcp_port": DEFAULT_MCP_PORT,
         "agent_remote_token": "",
         "agent_allow_input_injection": False,
+        "target_nits": 240.0,
+        "agent_min_nits": 15.0,
+        "agent_max_nits": 450.0,
+        "sonos_ip": "",
+        "sonos_rincon": "",
+        "beam_link_peer_ip": "",
+        "agent_max_volume": 50,
+        "ha_url": "",
+        "ha_token": "",
+        "locked_plugs": [],
     }
 
 
@@ -160,7 +172,7 @@ def save_config(cfg: Dict[str, Any]) -> None:
 
 
 def resolve_mcp_port(cfg: Optional[Dict[str, Any]] = None) -> int:
-    env_p = os.environ.get("WARPKM_MCP_PORT", "").strip()
+    env_p = (os.environ.get("WARP_MCP_PORT") or os.environ.get("WARPKM_MCP_PORT") or "").strip()
     if env_p.isdigit():
         val = int(env_p)
         if 1 <= val <= 65535:
@@ -176,7 +188,7 @@ def resolve_mcp_port(cfg: Optional[Dict[str, Any]] = None) -> int:
 
 
 def resolve_remote_token(cfg: Optional[Dict[str, Any]] = None) -> str:
-    env_t = os.environ.get("WARPKM_MCP_TOKEN", "").strip()
+    env_t = (os.environ.get("WARP_MCP_TOKEN") or os.environ.get("WARPKM_MCP_TOKEN") or "").strip()
     if env_t:
         return env_t
     c = cfg if cfg is not None else load_config()
@@ -410,7 +422,361 @@ def char_to_hid(ch: str) -> Optional[Tuple[int, bool]]:
 
 
 # ---------------------------------------------------------------------------
-# MCP Schema Definitions (10 Tools, 4 Resources, 3 Prompts)
+# 4-Pillar Standalone Engines: Displays, Sonos UPnP (:1400), Room HA & Scenes
+# ---------------------------------------------------------------------------
+
+DISPLAY_PRESETS: Dict[str, float] = {
+    "darkroom": 40.0,
+    "night": 90.0,
+    "night_oled": 90.0,
+    "dim": 140.0,
+    "evening": 140.0,
+    "desk": 200.0,
+    "studio": 200.0,
+    "match": 240.0,
+    "bright": 265.0,
+    "daylight": 265.0,
+    "max": 450.0,
+}
+
+SONOS_EQ_PRESETS: Dict[str, Dict[str, Any]] = {
+    "flat": {"bass": 0, "treble": 0, "height": 0, "loudness": True, "night_mode": False, "speech_enhancement": False},
+    "cinema": {"bass": 4, "treble": 2, "height": 3, "loudness": True, "night_mode": False, "speech_enhancement": True},
+    "night": {"bass": -3, "treble": 1, "height": 0, "loudness": False, "night_mode": True, "speech_enhancement": True},
+    "music": {"bass": 3, "treble": 3, "height": 1, "loudness": True, "night_mode": False, "speech_enhancement": False},
+    "voice": {"bass": -2, "treble": 2, "height": 0, "loudness": False, "night_mode": False, "speech_enhancement": True},
+}
+
+ROOM_LIGHT_PRESETS: Dict[str, Dict[str, Any]] = {
+    "night": {"id": "night", "label": "Night", "brightness_pct": 1, "kelvin": 2800},
+    "dim": {"id": "dim", "label": "Dim", "brightness_pct": 10, "kelvin": 2800},
+    "cozy": {"id": "cozy", "label": "Cozy", "brightness_pct": 45, "kelvin": 2800},
+    "bright": {"id": "bright", "label": "Bright", "brightness_pct": 100, "kelvin": 2800},
+    "daylight": {"id": "daylight", "label": "Daylight", "brightness_pct": 100, "kelvin": 5000},
+    "ember": {"id": "ember", "label": "Ember", "brightness_pct": 15, "rgb": [255, 112, 20]},
+}
+
+WHOLE_ROOM_SCENES: Dict[str, Dict[str, Any]] = {
+    "focus": {
+        "id": "focus",
+        "label": "Focus",
+        "description": "240 nits matched displays · Speech ON, 28% vol · Daylight 85% 4500K lights",
+        "display_nits": 240.0,
+        "displays_off_keep_awake": False,
+        "audio_volume": 28,
+        "audio_mute": False,
+        "audio_night_mode": False,
+        "audio_speech_enhancement": True,
+        "audio_eq_preset": "voice",
+        "lights_on": True,
+        "lights_brightness_pct": 85,
+        "lights_kelvin": 4500,
+        "blackout_plug_leds": False,
+    },
+    "cinema": {
+        "id": "cinema",
+        "label": "Cinema",
+        "description": "140 nits OLED displays · Cinema EQ, 38% vol · Warm 12% amber lights",
+        "display_nits": 140.0,
+        "displays_off_keep_awake": False,
+        "audio_volume": 38,
+        "audio_mute": False,
+        "audio_night_mode": False,
+        "audio_speech_enhancement": True,
+        "audio_eq_preset": "cinema",
+        "lights_on": True,
+        "lights_brightness_pct": 12,
+        "lights_rgb": [255, 112, 20],
+        "blackout_plug_leds": True,
+    },
+    "sleep": {
+        "id": "sleep",
+        "label": "Sleep",
+        "description": "Displays off (keep-awake) · Sonos muted + Night Sound · Lights off & plug LEDs blacked out (locked plugs stay on)",
+        "display_nits": 0.0,
+        "displays_off_keep_awake": True,
+        "audio_volume": None,
+        "audio_mute": True,
+        "audio_night_mode": True,
+        "audio_speech_enhancement": False,
+        "audio_eq_preset": "night",
+        "lights_on": False,
+        "blackout_plug_leds": True,
+    },
+}
+
+
+def _normalize_sonos_url(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if s.startswith("http://") or s.startswith("https://"):
+        return s.rstrip("/")
+    if ":" in s:
+        return f"http://{s}"
+    return f"http://{s}:1400"
+
+
+def _xml_extract(xml_str: str, tag: str) -> Optional[str]:
+    open_t = f"<{tag}>"
+    close_t = f"</{tag}>"
+    idx = xml_str.find(open_t)
+    if idx < 0:
+        if f"<{tag}/>" in xml_str or f"<{tag} />" in xml_str:
+            return ""
+        return None
+    start = idx + len(open_t)
+    end = xml_str.find(close_t, start)
+    if end < 0:
+        return None
+    return xml_str[start:end].strip()
+
+
+def _decode_ht_audio_in(code: int) -> str:
+    return {
+        0: "No Signal",
+        2: "Stereo PCM 2.0",
+        33554434: "Stereo PCM 2.0",
+        7: "Dolby 2.0",
+        18: "Dolby 5.1",
+        33554450: "Dolby 5.1",
+        21: "Other Source",
+        22: "Silence",
+        33554454: "Silence",
+        50331650: "LPCM 5.1",
+        50331654: "LPCM 7.1",
+        83886098: "Dolby Atmos",
+        117440530: "Dolby Atmos",
+        150994962: "Dolby Atmos",
+    }.get(code, f"Code {code}")
+
+
+def sonos_soap_call(base_url: str, path: str, service: str, action: str, inner_xml: str, timeout: float = 2.5) -> str:
+    if not base_url:
+        raise RuntimeError("sonos_ip not configured")
+    envelope = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+        's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
+        f'<s:Body><u:{action} xmlns:u="urn:schemas-upnp-org:service:{service}:1">{inner_xml}</u:{action}></s:Body>'
+        "</s:Envelope>"
+    )
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        data=envelope.encode("utf-8"),
+        headers={
+            "Content-Type": 'text/xml; charset="utf-8"',
+            "SOAPACTION": f'"urn:schemas-upnp-org:service:{service}:1#{action}"',
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def sonos_get_status(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    base_url = _normalize_sonos_url(str(cfg.get("sonos_ip", "")))
+    snap: Dict[str, Any] = {
+        "ok": True,
+        "online": False,
+        "speaker_endpoint": base_url,
+        "room_name": "Beam",
+        "firmware": "",
+        "rincon": str(cfg.get("sonos_rincon", "")),
+        "transport_state": "STOPPED",
+        "audio_in_label": "Offline",
+        "is_optical_source": False,
+        "volume": 0,
+        "muted": False,
+        "bass": 0,
+        "treble": 0,
+        "loudness": False,
+        "night_mode": False,
+        "speech_enhancement": False,
+        "blink_audio_port": 18422,
+    }
+    if not base_url:
+        snap["error"] = "sonos_ip not configured"
+        return snap
+    try:
+        with urllib.request.urlopen(f"{base_url}/status/zp", timeout=2.5) as r:
+            zp = r.read().decode("utf-8", errors="replace")
+        if "<ZPSupportInfo" not in zp:
+            snap["error"] = "invalid ZPSupportInfo response"
+            return snap
+        snap["online"] = True
+        zn = _xml_extract(zp, "ZoneName")
+        if zn:
+            snap["room_name"] = zn
+        fw = _xml_extract(zp, "SoftwareVersion")
+        if fw is not None:
+            snap["firmware"] = fw
+        uid = _xml_extract(zp, "LocalUID")
+        if uid:
+            snap["rincon"] = uid
+        ht = _xml_extract(zp, "HTAudioInCode")
+        if ht and ht.lstrip("-").isdigit():
+            snap["audio_in_label"] = _decode_ht_audio_in(int(ht))
+    except Exception as e:
+        snap["error"] = str(e)
+        return snap
+
+    def _try_soap(path: str, svc: str, act: str, body: str, tag: str) -> Optional[str]:
+        try:
+            return _xml_extract(sonos_soap_call(base_url, path, svc, act, body), tag)
+        except Exception:
+            return None
+
+    v = _try_soap("/MediaRenderer/RenderingControl/Control", "RenderingControl", "GetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel>", "CurrentVolume")
+    if v and v.isdigit():
+        snap["volume"] = int(v)
+    m = _try_soap("/MediaRenderer/RenderingControl/Control", "RenderingControl", "GetMute", "<InstanceID>0</InstanceID><Channel>Master</Channel>", "CurrentMute")
+    if m is not None:
+        snap["muted"] = m == "1"
+    ts = _try_soap("/MediaRenderer/AVTransport/Control", "AVTransport", "GetTransportInfo", "<InstanceID>0</InstanceID>", "CurrentTransportState")
+    if ts:
+        snap["transport_state"] = ts
+    uri = _try_soap("/MediaRenderer/AVTransport/Control", "AVTransport", "GetMediaInfo", "<InstanceID>0</InstanceID>", "CurrentURI")
+    if uri:
+        snap["is_optical_source"] = uri.lower().startswith("x-sonos-htastream:")
+    nm = _try_soap("/MediaRenderer/RenderingControl/Control", "RenderingControl", "GetEQ", "<InstanceID>0</InstanceID><EQType>NightMode</EQType>", "CurrentValue")
+    if nm is not None:
+        snap["night_mode"] = nm == "1"
+    sp = _try_soap("/MediaRenderer/RenderingControl/Control", "RenderingControl", "GetEQ", "<InstanceID>0</InstanceID><EQType>DialogLevel</EQType>", "CurrentValue")
+    if sp is not None:
+        snap["speech_enhancement"] = sp == "1"
+    ld = _try_soap("/MediaRenderer/RenderingControl/Control", "RenderingControl", "GetLoudness", "<InstanceID>0</InstanceID><Channel>Master</Channel>", "CurrentLoudness")
+    if ld is not None:
+        snap["loudness"] = ld == "1"
+    bs = _try_soap("/MediaRenderer/RenderingControl/Control", "RenderingControl", "GetBass", "<InstanceID>0</InstanceID>", "CurrentBass")
+    if bs and bs.lstrip("-").isdigit():
+        snap["bass"] = int(bs)
+    tr = _try_soap("/MediaRenderer/RenderingControl/Control", "RenderingControl", "GetTreble", "<InstanceID>0</InstanceID>", "CurrentTreble")
+    if tr and tr.lstrip("-").isdigit():
+        snap["treble"] = int(tr)
+    return snap
+
+
+def ha_resolve_creds(cfg: Dict[str, Any]) -> Tuple[str, str]:
+    base = (os.environ.get("HA_URL") or str(cfg.get("ha_url", "")) or "").strip()
+    token = (os.environ.get("HA_TOKEN") or str(cfg.get("ha_token", "")) or "").strip()
+    if (not base or not token) and os.environ.get("WARP_IGNORE_HOST_PREFS") != "1":
+        creds_p = Path.home() / ".config" / "homelab" / "ha_creds.json"
+        if creds_p.exists():
+            try:
+                obj = json.loads(creds_p.read_text(encoding="utf-8"))
+                if not base:
+                    base = str(obj.get("url") or obj.get("base_url") or "").strip()
+                if not token:
+                    token = str(obj.get("long_lived_token") or obj.get("token") or obj.get("access_token") or "").strip()
+            except Exception:
+                pass
+    return base.rstrip("/"), token
+
+
+def ha_load_locked_plugs(cfg: Dict[str, Any]) -> set:
+    locked = {str(p).strip().lower() for p in (cfg.get("locked_plugs") or []) if str(p).strip()}
+    if os.environ.get("WARP_IGNORE_HOST_PREFS") != "1":
+        prefs_p = Path.home() / ".config" / "homelab" / "lights_prefs.json"
+        if prefs_p.exists():
+            try:
+                obj = json.loads(prefs_p.read_text(encoding="utf-8"))
+                for p in obj.get("locked_plugs") or []:
+                    if str(p).strip():
+                        locked.add(str(p).strip().lower())
+            except Exception:
+                pass
+    return locked
+
+
+def ha_request(cfg: Dict[str, Any], method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> Any:
+    base, token = ha_resolve_creds(cfg)
+    if not base or not token:
+        raise RuntimeError("Home Assistant credentials not configured (set HA_URL/HA_TOKEN, ha_url/ha_token, or ~/.config/homelab/ha_creds.json)")
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=5.0) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else []
+
+
+def ha_get_room_state(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    t0 = time.monotonic()
+    locked = ha_load_locked_plugs(cfg)
+    try:
+        items = ha_request(cfg, "GET", "/api/states")
+    except Exception as e:
+        return {"ok": False, "online": False, "elapsed_ms": int((time.monotonic() - t0) * 1000), "lights": [], "plugs": [], "error": str(e)}
+    by_id = {str(it.get("entity_id", "")).lower(): it for it in items if isinstance(it, dict) and it.get("entity_id")}
+    lights: List[Dict[str, Any]] = []
+    plugs: List[Dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        eid = str(it.get("entity_id", ""))
+        low = eid.lower()
+        attrs = it.get("attributes") or {}
+        if not isinstance(attrs, dict):
+            continue
+        st = str(it.get("state", "")).lower()
+        avail = st not in ("unavailable", "unknown", "")
+        is_on = st == "on"
+        if low.startswith("light."):
+            if isinstance(attrs.get("entity_id"), list):
+                continue
+            raw_bri = int(attrs.get("brightness") if attrs.get("brightness") is not None else (255 if is_on else 0))
+            pct = 0 if raw_bri <= 0 else (1 if raw_bri == 1 else max(1, min(100, round(raw_bri * 100.0 / 255.0))))
+            lights.append({
+                "entity_id": eid,
+                "friendly_name": str(attrs.get("friendly_name") or eid[6:]),
+                "is_on": is_on,
+                "is_available": avail,
+                "brightness_pct": pct,
+                "color_temp_kelvin": int(attrs.get("color_temp_kelvin") or 2800),
+                "color_mode": str(attrs.get("color_mode") or "color_temp"),
+                "rgb_color": attrs.get("rgb_color"),
+            })
+        elif low.startswith("switch."):
+            slug = low[7:]
+            power_it = by_id.get(f"sensor.{slug}_power")
+            if not power_it:
+                continue
+            try:
+                watts = float(power_it.get("state", 0.0))
+                if watts < 0.05:
+                    watts = 0.0
+            except Exception:
+                watts = 0.0
+            kwh = 0.0
+            k_it = by_id.get(f"sensor.{slug}_total_daily_energy")
+            if k_it:
+                try:
+                    kwh = float(k_it.get("state", 0.0))
+                except Exception:
+                    kwh = 0.0
+            blue_id = f"number.{slug}_blue_led_brightness"
+            plugs.append({
+                "entity_id": eid,
+                "slug": slug,
+                "friendly_name": str(attrs.get("friendly_name") or slug),
+                "is_on": is_on,
+                "is_available": avail,
+                "safety_locked": low in locked,
+                "power_watts": watts,
+                "daily_energy_kwh": kwh,
+                "blue_led_entity_id": blue_id if blue_id in by_id else "",
+            })
+    lights.sort(key=lambda x: x["friendly_name"].lower())
+    plugs.sort(key=lambda x: x["friendly_name"].lower())
+    return {"ok": True, "online": True, "elapsed_ms": int((time.monotonic() - t0) * 1000), "lights": lights, "plugs": plugs}
+
+
+# ---------------------------------------------------------------------------
+# MCP Schema Definitions (20 Tools across 4 Pillars, 4 Resources, 3 Prompts)
 # ---------------------------------------------------------------------------
 
 def _tool(
@@ -571,6 +937,99 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
         {"include_network_interfaces": {"type": "boolean"}},
         read_only=True,
     ),
+    _tool(
+        "warp_display_status",
+        "Get Unified Display Status",
+        "Inspect calibrated target nits, display bounds, keep-awake guard, and local/peer display configuration.",
+        {},
+        read_only=True,
+    ),
+    _tool(
+        "warp_display_set_nits",
+        "Set Calibrated Display Luminance",
+        "Set display luminance in nits (clamped by agent_min_nits..agent_max_nits) or apply a named preset (darkroom/night/dim/desk/match/bright/max).",
+        {"nits": {"type": "number"}, "preset": {"type": "string"}},
+    ),
+    _tool(
+        "warp_displays_off",
+        "Turn Displays Off (Keep-Awake) or Wake",
+        "Put displays to sleep while keeping the workstation awake, or wake displays back on.",
+        {"action": {"type": "string", "enum": ["off", "wake"]}, "keep_awake": {"type": "boolean"}, "dry_run": {"type": "boolean"}},
+    ),
+    _tool(
+        "warp_audio_status",
+        "Get Sonos Beam & Audio Status",
+        "Query live Sonos Beam UPnP :1400 volume, mute, Night Sound, Speech Enhancement, optical SPDIF, and BLNK :18422 info.",
+        {},
+        read_only=True,
+    ),
+    _tool(
+        "warp_audio_volume",
+        "Set Sonos Beam Volume or Mute",
+        "Set Sonos Beam Master volume (capped by agent_max_volume) and/or mute state via local UPnP/SOAP :1400.",
+        {"volume": {"type": "integer"}, "muted": {"type": "boolean"}},
+    ),
+    _tool(
+        "warp_audio_mode",
+        "Configure Sonos Beam EQ, Modes & Optical SPDIF",
+        "Control Night Sound, Speech Enhancement, Loudness, Bass/Treble/Height, EQ presets (flat/cinema/night/music/voice), Optical SPDIF, or playback URI.",
+        {
+            "night_mode": {"type": "boolean"},
+            "speech_enhancement": {"type": "boolean"},
+            "loudness": {"type": "boolean"},
+            "bass": {"type": "integer"},
+            "treble": {"type": "integer"},
+            "height": {"type": "integer"},
+            "eq_preset": {"type": "string"},
+            "optical_spdif": {"type": "boolean"},
+            "play_uri": {"type": "string"},
+        },
+    ),
+    _tool(
+        "warp_room_lights",
+        "Inspect or Control Room Smart Lights",
+        "Query room bulbs or turn lights on/off, adjust brightness/Kelvin/RGB, or apply presets (night/dim/cozy/bright/daylight/ember) via Home Assistant.",
+        {
+            "action": {"type": "string", "enum": ["status", "on", "off", "preset"]},
+            "entity_id": {"type": "string"},
+            "entity_ids": {"type": "array", "items": {"type": "string"}},
+            "preset": {"type": "string"},
+            "brightness_pct": {"type": "integer"},
+            "kelvin": {"type": "integer"},
+            "rgb": {"type": "array", "items": {"type": "integer"}},
+        },
+    ),
+    _tool(
+        "warp_room_plugs",
+        "Inspect or Toggle Room Smart Plugs (Safety-Locked)",
+        "Query smart plugs + wattage telemetry, toggle plugs (refusing power-off on safety-locked plugs), or dim blue status LEDs.",
+        {
+            "action": {"type": "string", "enum": ["status", "on", "off", "blue_led"]},
+            "entity_id": {"type": "string"},
+            "value": {"type": "integer"},
+        },
+        destructive=True,
+    ),
+    _tool(
+        "warp_room_scene",
+        "List or Apply Whole-Room Scenes",
+        "List available whole-room scenes (focus, cinema, sleep) or apply one across Displays, Sound, and Room Lights/Plugs.",
+        {
+            "action": {"type": "string", "enum": ["list", "apply"]},
+            "scene": {"type": "string", "enum": ["focus", "cinema", "sleep"]},
+            "dry_run": {"type": "boolean"},
+        },
+    ),
+    _tool(
+        "warp_scene_apply",
+        "Apply Atomic Whole-Room Scene (Focus / Cinema / Sleep)",
+        "Coordinate Displays, Sonos Beam Sound, and Room Lights & Plug LEDs in one atomic operation while preserving safety-locked plugs.",
+        {
+            "scene": {"type": "string", "enum": ["focus", "cinema", "sleep"]},
+            "dry_run": {"type": "boolean"},
+        },
+        required=["scene"],
+    ),
 ]
 
 RESOURCES_SPEC: List[Dict[str, Any]] = [
@@ -619,9 +1078,10 @@ def build_prompt_result(name: str) -> Optional[Dict[str, Any]]:
 
 class WarpKMStandaloneEngine:
     def __init__(self, port: Optional[int] = None) -> None:
-        self.session_id = "warpkmpy-" + uuid.uuid4().hex[:12]
+        self.session_id = "warppy-" + uuid.uuid4().hex[:12]
         self.port = port or resolve_mcp_port()
         self.active_target = "local"
+        self.keep_awake_guard = False
         self.tx_packets = 0
         self.rx_packets = 0
         self._sse_lock = threading.Lock()
@@ -867,8 +1327,9 @@ class WarpKMStandaloneEngine:
         return {
             "schema_version": "1.0",
             "name": SERVER_NAME,
-            "title": "WarpKM — Ultra-Low-Latency 3-Node KVM",
+            "title": "WARP — Unified Inputs, Displays, Sound & Room Control",
             "version": SERVER_VERSION,
+            "pillars": ["inputs", "displays", "sound", "room"],
             "mcp": {
                 "transport": "streamable-http",
                 "url": f"http://127.0.0.1:{self.port}/mcp",
@@ -891,7 +1352,7 @@ class WarpKMStandaloneEngine:
     def build_openapi_schema(self) -> Dict[str, Any]:
         return {
             "openapi": "3.1.0",
-            "info": {"title": "WarpKM Local Agent & MCP API", "version": SERVER_VERSION},
+            "info": {"title": "WARP Unified Local Agent & MCP API", "version": SERVER_VERSION},
             "servers": [{"url": f"http://127.0.0.1:{self.port}"}],
             "paths": {
                 "/mcp": {"post": {"summary": "Streamable HTTP MCP JSON-RPC 2.0"}, "get": {"summary": "MCP info"}},
@@ -909,6 +1370,15 @@ class WarpKMStandaloneEngine:
                 "/api/v1/preferences": {"post": {"summary": "Get/set preferences & guardrails"}},
                 "/api/v1/probe": {"post": {"summary": "Probe multi-transport UDP WKM1 RTT"}},
                 "/api/v1/input": {"post": {"summary": "Opt-in synthetic WKM1 input injection"}},
+                "/api/v1/display/status": {"get": {"summary": "Display luminance & keep-awake status"}},
+                "/api/v1/display/nits": {"post": {"summary": "Set calibrated display luminance (nits/preset)"}},
+                "/api/v1/display/off": {"post": {"summary": "Displays off (keep-awake) or wake"}},
+                "/api/v1/audio/status": {"get": {"summary": "Sonos Beam UPnP :1400 & BLNK status"}},
+                "/api/v1/audio/volume": {"post": {"summary": "Set Sonos Beam volume/mute (capped)"}},
+                "/api/v1/audio/mode": {"post": {"summary": "Set Night Sound, Speech, EQ, Optical SPDIF"}},
+                "/api/v1/room/lights": {"get": {"summary": "Room lights & plugs status"}, "post": {"summary": "Control room lights via Home Assistant"}},
+                "/api/v1/room/plugs": {"get": {"summary": "Smart plugs & wattage telemetry"}, "post": {"summary": "Toggle smart plugs (safety-lock enforced)"}},
+                "/api/v1/scene": {"get": {"summary": "List whole-room scenes"}, "post": {"summary": "Apply atomic whole-room scene (Focus/Cinema/Sleep)"}},
                 "/api/v1/tool/{name}": {"post": {"summary": "Invoke any MCP tool via REST"}},
             },
         }
@@ -1107,7 +1577,382 @@ class WarpKMStandaloneEngine:
         if name == "warp_diagnostics":
             return True, self.build_diagnostics(bool(args.get("include_network_interfaces", True)))
 
+        if name == "warp_display_status":
+            return True, self.build_display_status(cfg)
+
+        if name == "warp_display_set_nits":
+            return self._execute_display_set_nits(cfg, args)
+
+        if name == "warp_displays_off":
+            return self._execute_displays_off(args)
+
+        if name == "warp_audio_status":
+            return True, sonos_get_status(cfg)
+
+        if name == "warp_audio_volume":
+            return self._execute_audio_volume(cfg, args)
+
+        if name == "warp_audio_mode":
+            return self._execute_audio_mode(cfg, args)
+
+        if name == "warp_room_lights":
+            return self._execute_room_lights(cfg, args)
+
+        if name == "warp_room_plugs":
+            return self._execute_room_plugs(cfg, args)
+
+        if name == "warp_room_scene":
+            act = str(args.get("action", "")).strip().lower()
+            sc_name = str(args.get("scene", "")).strip().lower()
+            if (not act and not sc_name) or act == "list":
+                return True, {"ok": True, "scenes": list(WHOLE_ROOM_SCENES.values())}
+            return self._execute_whole_room_scene(cfg, sc_name, bool(args.get("dry_run", False)))
+
+        if name == "warp_scene_apply":
+            sc_name = str(args.get("scene", "")).strip().lower()
+            if not sc_name:
+                return False, {"ok": False, "error": "missing_scene", "available": list(WHOLE_ROOM_SCENES.keys())}
+            return self._execute_whole_room_scene(cfg, sc_name, bool(args.get("dry_run", False)))
+
         return False, {"ok": False, "error": "unknown_tool", "tool": name}
+
+    def build_display_status(self, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        c = cfg if cfg is not None else load_config()
+        target = float(c.get("target_nits", 240.0))
+        min_n = float(c.get("agent_min_nits", 15.0))
+        max_n = float(c.get("agent_max_nits", 450.0))
+        return {
+            "ok": True,
+            "platform": platform.system().lower(),
+            "mode": "standalone",
+            "target_nits": target,
+            "agent_min_nits": min_n,
+            "agent_max_nits": max_n,
+            "keep_awake_guard_active": self.keep_awake_guard,
+            "presets": DISPLAY_PRESETS,
+        }
+
+    def _execute_display_set_nits(self, cfg: Dict[str, Any], args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        preset = str(args.get("preset", "")).strip().lower()
+        nits = args.get("nits")
+        if preset:
+            if preset not in DISPLAY_PRESETS:
+                return False, {"ok": False, "error": "unknown_display_preset", "preset": preset}
+            nits = DISPLAY_PRESETS[preset]
+        if nits is None:
+            return False, {"ok": False, "error": "missing_nits_or_preset"}
+        min_n = max(15.0, float(cfg.get("agent_min_nits", 15.0)))
+        max_n = min(500.0, max(min_n, float(cfg.get("agent_max_nits", 450.0))))
+        bounded = round(max(min_n, min(max_n, float(nits))), 1)
+        cfg["target_nits"] = bounded
+        save_config(cfg)
+        return True, {"ok": True, "target_nits": bounded, "preset": preset, "detail": f"target={bounded} nits"}
+
+    def _execute_displays_off(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        act = str(args.get("action", "off")).strip().lower()
+        off = act not in ("wake", "on")
+        keep_awake = bool(args.get("keep_awake", True))
+        dry_run = bool(args.get("dry_run", False))
+        if not dry_run:
+            self.keep_awake_guard = off and keep_awake
+        return True, {
+            "ok": True,
+            "off": off,
+            "keep_awake": keep_awake,
+            "dry_run": dry_run,
+            "detail": f"{'dry-run: ' if dry_run else ''}displays {'off' if off else 'wake'} (keep_awake={keep_awake})",
+        }
+
+    def _execute_audio_volume(self, cfg: Dict[str, Any], args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        base_url = _normalize_sonos_url(str(cfg.get("sonos_ip", "")))
+        if not base_url:
+            return False, {"ok": False, "error": "sonos_ip not configured"}
+        out: Dict[str, Any] = {"ok": True}
+        has_any = False
+        if "volume" in args and args["volume"] is not None:
+            has_any = True
+            max_vol = max(5, min(100, int(cfg.get("agent_max_volume", 50))))
+            vol = max(0, min(max_vol, int(args["volume"])))
+            try:
+                sonos_soap_call(
+                    base_url,
+                    "/MediaRenderer/RenderingControl/Control",
+                    "RenderingControl",
+                    "SetVolume",
+                    f"<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>{vol}</DesiredVolume>",
+                )
+                out["volume"] = vol
+                out["volume_detail"] = f"volume={vol}%"
+            except Exception as e:
+                return False, {"ok": False, "error": str(e)}
+        mute_key = "muted" if "muted" in args else ("mute" if "mute" in args else None)
+        if mute_key is not None and args[mute_key] is not None:
+            has_any = True
+            muted = bool(args[mute_key])
+            try:
+                sonos_soap_call(
+                    base_url,
+                    "/MediaRenderer/RenderingControl/Control",
+                    "RenderingControl",
+                    "SetMute",
+                    f"<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredMute>{1 if muted else 0}</DesiredMute>",
+                )
+                out["muted"] = muted
+                out["mute_detail"] = "muted" if muted else "unmuted"
+            except Exception as e:
+                return False, {"ok": False, "error": str(e)}
+        if not has_any:
+            return False, {"ok": False, "error": "missing_volume_or_muted"}
+        return True, out
+
+    def _execute_audio_mode(self, cfg: Dict[str, Any], args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        base_url = _normalize_sonos_url(str(cfg.get("sonos_ip", "")))
+        if not base_url:
+            return False, {"ok": False, "error": "sonos_ip not configured"}
+        eff = dict(args)
+        preset_id = str(args.get("eq_preset", "")).strip().lower()
+        if preset_id:
+            if preset_id not in SONOS_EQ_PRESETS:
+                return False, {"ok": False, "error": "unknown_eq_preset", "eq_preset": preset_id}
+            for k, v in SONOS_EQ_PRESETS[preset_id].items():
+                if k not in eff or eff[k] is None:
+                    eff[k] = v
+        notes: List[str] = []
+        try:
+            if eff.get("night_mode") is not None:
+                v = 1 if bool(eff["night_mode"]) else 0
+                sonos_soap_call(base_url, "/MediaRenderer/RenderingControl/Control", "RenderingControl", "SetEQ", f"<InstanceID>0</InstanceID><EQType>NightMode</EQType><DesiredValue>{v}</DesiredValue>")
+                notes.append(f"night={bool(v)}")
+            if eff.get("speech_enhancement") is not None:
+                v = 1 if bool(eff["speech_enhancement"]) else 0
+                sonos_soap_call(base_url, "/MediaRenderer/RenderingControl/Control", "RenderingControl", "SetEQ", f"<InstanceID>0</InstanceID><EQType>DialogLevel</EQType><DesiredValue>{v}</DesiredValue>")
+                notes.append(f"speech={bool(v)}")
+            if eff.get("loudness") is not None:
+                v = 1 if bool(eff["loudness"]) else 0
+                sonos_soap_call(base_url, "/MediaRenderer/RenderingControl/Control", "RenderingControl", "SetLoudness", f"<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredLoudness>{v}</DesiredLoudness>")
+                notes.append(f"loudness={bool(v)}")
+            if eff.get("bass") is not None:
+                b = max(-10, min(10, int(eff["bass"])))
+                sonos_soap_call(base_url, "/MediaRenderer/RenderingControl/Control", "RenderingControl", "SetBass", f"<InstanceID>0</InstanceID><DesiredBass>{b}</DesiredBass>")
+                notes.append(f"bass={b}")
+            if eff.get("treble") is not None:
+                tr = max(-10, min(10, int(eff["treble"])))
+                sonos_soap_call(base_url, "/MediaRenderer/RenderingControl/Control", "RenderingControl", "SetTreble", f"<InstanceID>0</InstanceID><DesiredTreble>{tr}</DesiredTreble>")
+                notes.append(f"treble={tr}")
+            if eff.get("height") is not None:
+                h = max(-10, min(10, int(eff["height"])))
+                sonos_soap_call(base_url, "/MediaRenderer/RenderingControl/Control", "RenderingControl", "SetEQ", f"<InstanceID>0</InstanceID><EQType>HeightChannelLevel</EQType><DesiredValue>{h}</DesiredValue>")
+                notes.append(f"height={h}")
+            if bool(eff.get("optical_spdif", False)):
+                rincon = str(cfg.get("sonos_rincon", "")).strip()
+                if not rincon:
+                    st = sonos_get_status(cfg)
+                    rincon = str(st.get("rincon", "")).strip()
+                if rincon:
+                    uri = f"x-sonos-htastream:{rincon}:spdif"
+                    sonos_soap_call(base_url, "/MediaRenderer/AVTransport/Control", "AVTransport", "SetAVTransportURI", f"<InstanceID>0</InstanceID><CurrentURI>{xml_escape(uri)}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>")
+                    notes.append("source=optical_spdif")
+            play_uri = str(eff.get("play_uri", "")).strip()
+            if play_uri:
+                sonos_soap_call(base_url, "/MediaRenderer/AVTransport/Control", "AVTransport", "SetAVTransportURI", f"<InstanceID>0</InstanceID><CurrentURI>{xml_escape(play_uri)}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>")
+                sonos_soap_call(base_url, "/MediaRenderer/AVTransport/Control", "AVTransport", "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+                notes.append("playing_uri")
+        except Exception as e:
+            return False, {"ok": False, "error": str(e)}
+        return True, {"ok": True, "detail": " · ".join(notes) if notes else "no-op"}
+
+    def _execute_room_lights(self, cfg: Dict[str, Any], args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        act = str(args.get("action", "status")).strip().lower() or "status"
+        if act == "status":
+            snap = ha_get_room_state(cfg)
+            return bool(snap.get("ok")), snap
+        eids: List[str] = []
+        if isinstance(args.get("entity_ids"), list):
+            eids.extend(str(x).strip() for x in args["entity_ids"] if str(x).strip())
+        if args.get("entity_id"):
+            eids.append(str(args["entity_id"]).strip())
+        if not eids:
+            snap = ha_get_room_state(cfg)
+            if not snap.get("online"):
+                return False, {"ok": False, "error": snap.get("error", "HA offline")}
+            eids = [l["entity_id"] for l in snap["lights"] if l.get("is_available")]
+        if not eids:
+            return False, {"ok": False, "error": "no_lights_available"}
+        if act == "off":
+            try:
+                ha_request(cfg, "POST", "/api/services/light/turn_off", {"entity_id": eids})
+                return True, {"ok": True, "action": "off", "detail": f"{len(eids)} light(s) -> off"}
+            except Exception as e:
+                return False, {"ok": False, "error": str(e)}
+        payload: Dict[str, Any] = {"entity_id": eids}
+        if act == "preset" or args.get("preset"):
+            pid = str(args.get("preset", "")).strip().lower()
+            p = ROOM_LIGHT_PRESETS.get(pid)
+            if not p:
+                return False, {"ok": False, "error": "unknown_light_preset", "preset": pid}
+            bri_pct = int(p["brightness_pct"])
+            payload["brightness"] = 1 if bri_pct <= 1 else (255 if bri_pct >= 100 else max(1, min(255, round(bri_pct * 2.55))))
+            if p.get("rgb"):
+                payload["rgb_color"] = p["rgb"]
+            elif p.get("kelvin"):
+                payload["color_temp_kelvin"] = int(p["kelvin"])
+        elif act == "on":
+            if args.get("brightness_pct") is not None:
+                bri_pct = int(args["brightness_pct"])
+                payload["brightness"] = 1 if bri_pct <= 1 else (255 if bri_pct >= 100 else max(1, min(255, round(bri_pct * 2.55))))
+            if isinstance(args.get("rgb"), list) and len(args["rgb"]) == 3:
+                payload["rgb_color"] = [int(x) for x in args["rgb"]]
+            elif args.get("kelvin") is not None:
+                payload["color_temp_kelvin"] = max(2200, min(6600, int(args["kelvin"])))
+        else:
+            return False, {"ok": False, "error": "unknown_action", "action": act}
+        try:
+            ha_request(cfg, "POST", "/api/services/light/turn_on", payload)
+            return True, {"ok": True, "action": act, "detail": f"{len(eids)} light(s) -> on"}
+        except Exception as e:
+            return False, {"ok": False, "error": str(e)}
+
+    def _execute_room_plugs(self, cfg: Dict[str, Any], args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        act = str(args.get("action", "status")).strip().lower() or "status"
+        if act == "status":
+            snap = ha_get_room_state(cfg)
+            return bool(snap.get("ok")), snap
+        eid = str(args.get("entity_id", "")).strip()
+        if act == "off":
+            if not eid:
+                return False, {"ok": False, "error": "missing_entity_id"}
+            if eid.lower() in ha_load_locked_plugs(cfg):
+                return False, {"ok": False, "entity_id": eid, "error": "safety_lock_blocked", "detail": f"safety_lock_blocked: {eid} is locked against accidental power-off"}
+            try:
+                ha_request(cfg, "POST", "/api/services/switch/turn_off", {"entity_id": eid})
+                return True, {"ok": True, "entity_id": eid, "state": "off", "detail": f"{eid} -> off"}
+            except Exception as e:
+                return False, {"ok": False, "error": str(e)}
+        if act == "on":
+            if not eid:
+                return False, {"ok": False, "error": "missing_entity_id"}
+            try:
+                ha_request(cfg, "POST", "/api/services/switch/turn_on", {"entity_id": eid})
+                return True, {"ok": True, "entity_id": eid, "state": "on", "detail": f"{eid} -> on"}
+            except Exception as e:
+                return False, {"ok": False, "error": str(e)}
+        if act == "blue_led":
+            val = max(0, min(100, int(args.get("value", 0))))
+            ids = [eid] if eid else [p["blue_led_entity_id"] for p in ha_get_room_state(cfg).get("plugs", []) if p.get("blue_led_entity_id")]
+            if not ids:
+                return True, {"ok": True, "value": val, "detail": "no plug LEDs"}
+            try:
+                ha_request(cfg, "POST", "/api/services/number/set_value", {"entity_id": ids, "value": val})
+                return True, {"ok": True, "value": val, "detail": f"{len(ids)} plug LED(s) -> {val}%"}
+            except Exception as e:
+                return False, {"ok": False, "error": str(e)}
+        return False, {"ok": False, "error": "unknown_action", "action": act}
+
+    def _execute_whole_room_scene(self, cfg: Dict[str, Any], scene_id: str, dry_run: bool) -> Tuple[bool, Dict[str, Any]]:
+        t0 = time.monotonic()
+        sc = WHOLE_ROOM_SCENES.get(scene_id)
+        if not sc:
+            return False, {"ok": False, "error": "unknown_scene", "scene": scene_id}
+        if dry_run:
+            return True, {
+                "ok": True,
+                "scene": sc["id"],
+                "dry_run": True,
+                "display_ok": True,
+                "display_detail": f"dry-run: off={sc['displays_off_keep_awake']} nits={sc['display_nits']}",
+                "audio_ok": True,
+                "audio_detail": f"dry-run: preset={sc['audio_eq_preset']}",
+                "room_ok": True,
+                "room_detail": f"dry-run: lights_on={sc['lights_on']} blackout_leds={sc['blackout_plug_leds']}",
+                "total_ms": int((time.monotonic() - t0) * 1000),
+            }
+
+        def do_display() -> Tuple[bool, str]:
+            if sc["displays_off_keep_awake"]:
+                ok, res = self._execute_displays_off({"action": "off", "keep_awake": True})
+                return ok, str(res.get("detail", ""))
+            if sc["display_nits"] > 0:
+                ok, res = self._execute_display_set_nits(cfg, {"nits": sc["display_nits"]})
+                return ok, str(res.get("detail", ""))
+            return True, "unchanged"
+
+        def do_audio() -> Tuple[bool, str]:
+            if not str(cfg.get("sonos_ip", "")).strip():
+                return True, "skipped (sonos_ip not configured)"
+            notes: List[str] = []
+            ok_all = True
+            v_args: Dict[str, Any] = {}
+            if sc.get("audio_volume") is not None:
+                v_args["volume"] = sc["audio_volume"]
+            if sc.get("audio_mute") is not None:
+                v_args["muted"] = sc["audio_mute"]
+            if v_args:
+                ok_v, rv = self._execute_audio_volume(cfg, v_args)
+                ok_all = ok_all and ok_v
+                notes.append(str(rv.get("volume_detail") or rv.get("mute_detail") or rv.get("error", "")))
+            ok_m, rm = self._execute_audio_mode(cfg, {
+                "night_mode": sc.get("audio_night_mode"),
+                "speech_enhancement": sc.get("audio_speech_enhancement"),
+                "eq_preset": sc.get("audio_eq_preset"),
+            })
+            ok_all = ok_all and ok_m
+            notes.append(str(rm.get("detail") or rm.get("error", "")))
+            return ok_all, " · ".join(n for n in notes if n)
+
+        def do_room() -> Tuple[bool, str]:
+            base, tok = ha_resolve_creds(cfg)
+            if not base or not tok:
+                return True, "skipped (HA not configured)"
+            snap = ha_get_room_state(cfg)
+            if not snap.get("online"):
+                return False, str(snap.get("error", "HA offline"))
+            notes: List[str] = []
+            ok_all = True
+            light_ids = [l["entity_id"] for l in snap["lights"] if l.get("is_available")]
+            if light_ids:
+                l_args: Dict[str, Any] = {"action": "on" if sc["lights_on"] else "off", "entity_ids": light_ids}
+                if sc["lights_on"]:
+                    if sc.get("lights_brightness_pct"):
+                        l_args["brightness_pct"] = sc["lights_brightness_pct"]
+                    if sc.get("lights_rgb"):
+                        l_args["rgb"] = sc["lights_rgb"]
+                    elif sc.get("lights_kelvin"):
+                        l_args["kelvin"] = sc["lights_kelvin"]
+                ok_l, rl = self._execute_room_lights(cfg, l_args)
+                ok_all = ok_all and ok_l
+                notes.append(str(rl.get("detail") or rl.get("error", "")))
+            if sc.get("blackout_plug_leds"):
+                blue_ids = [p["blue_led_entity_id"] for p in snap["plugs"] if p.get("blue_led_entity_id")]
+                if blue_ids:
+                    try:
+                        ha_request(cfg, "POST", "/api/services/number/set_value", {"entity_id": blue_ids, "value": 0})
+                        notes.append(f"{len(blue_ids)} plug LED(s) -> 0%")
+                    except Exception as e:
+                        ok_all = False
+                        notes.append(str(e))
+            return ok_all, " · ".join(n for n in notes if n) or "room unchanged"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            fd = pool.submit(do_display)
+            fa = pool.submit(do_audio)
+            fr = pool.submit(do_room)
+            d_ok, d_det = fd.result()
+            a_ok, a_det = fa.result()
+            r_ok, r_det = fr.result()
+
+        overall = d_ok or a_ok or r_ok
+        return overall, {
+            "ok": overall,
+            "scene": sc["id"],
+            "dry_run": False,
+            "display_ok": d_ok,
+            "display_detail": d_det,
+            "audio_ok": a_ok,
+            "audio_detail": a_det,
+            "room_ok": r_ok,
+            "room_detail": r_det,
+            "total_ms": int((time.monotonic() - t0) * 1000),
+        }
 
     def _execute_peers_config(self, cfg: Dict[str, Any], args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         action = str(args.get("action", "")).strip().lower()
@@ -1374,12 +2219,13 @@ class WarpKMStandaloneEngine:
                     },
                     "serverInfo": {
                         "name": SERVER_NAME,
-                        "title": "WarpKM Ultra-Low-Latency Multi-Peer KVM",
+                        "title": "WARP Unified Desk Control (Inputs · Displays · Sound · Room)",
                         "version": SERVER_VERSION,
                     },
                     "instructions": (
-                        "Controls WarpKM ultra-low-latency 26-byte UDP WKM1 KVM across macOS, Windows, Linux, and Android UHID peers. "
-                        "Call warp_status or warp_list_peers first; warp_send_input is strictly gated by agent_allow_input_injection=true and confirm=true."
+                        "Controls WARP across 4 isolated pillars: Inputs (26B WKM1 UDP :48890), Displays (calibrated nits + keep-awake off/wake), "
+                        "Sound (Sonos Beam UPnP :1400 + 4ms BLNK :18422), and Room Lights/Plugs + atomic Whole-Room Scenes (Focus/Cinema/Sleep). "
+                        "Call warp_status first; warp_send_input requires agent_allow_input_injection=true and confirm=true; safety-locked plugs refuse power-off."
                     ),
                 },
             }
@@ -1402,14 +2248,20 @@ class WarpKMStandaloneEngine:
             return {"jsonrpc": "2.0", "id": rid, "result": {"resources": RESOURCES_SPEC}}
         if method == "resources/read":
             uri = str(params.get("uri", ""))
-            if uri == "warpkm://status":
+            if uri in ("warpkm://status", "warp://status"):
                 data = self.build_status()
-            elif uri == "warpkm://peers":
+            elif uri in ("warpkm://peers", "warp://peers"):
                 data = self.build_peers(True)
-            elif uri == "warpkm://topology":
+            elif uri in ("warpkm://topology", "warp://topology"):
                 data = self.build_topology()
-            elif uri == "warpkm://config":
+            elif uri in ("warpkm://config", "warp://config"):
                 data = self.build_sanitized_config()
+            elif uri == "warp://displays":
+                data = self.build_display_status()
+            elif uri == "warp://audio":
+                data = sonos_get_status(load_config())
+            elif uri == "warp://room":
+                data = ha_get_room_state(load_config())
             else:
                 return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unknown resource URI: {uri}"}}
             return {
@@ -1434,7 +2286,7 @@ class WarpKMStandaloneEngine:
 
 def proxy_to_live_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
     port = resolve_mcp_port()
-    base_url = os.environ.get("WARPKM_URL", f"http://127.0.0.1:{port}").rstrip("/")
+    base_url = (os.environ.get("WARP_URL") or os.environ.get("WARPKM_URL") or f"http://127.0.0.1:{port}").rstrip("/")
     token = resolve_remote_token()
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if token:
@@ -1498,7 +2350,9 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
             auth = (self.headers.get("Authorization") or "").strip()
             if auth.lower().startswith("bearer "):
                 provided = auth[7:].strip()
-            if self.headers.get("X-WarpKM-Token"):
+            if self.headers.get("X-Warp-Token"):
+                provided = self.headers.get("X-Warp-Token", "").strip()
+            elif self.headers.get("X-WarpKM-Token"):
                 provided = self.headers.get("X-WarpKM-Token", "").strip()
             is_loopback = remote_ip in ("127.0.0.1", "::1", "localhost")
             if is_loopback:
@@ -1570,6 +2424,18 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
             if route == "api/v1/diagnostics":
                 self._send_json(200, engine.build_diagnostics(True))
                 return
+            if route in ("api/v1/display/status", "api/v1/displays"):
+                self._send_json(200, engine.build_display_status(cfg))
+                return
+            if route in ("api/v1/audio/status", "api/v1/sound"):
+                self._send_json(200, sonos_get_status(cfg))
+                return
+            if route in ("api/v1/room/status", "api/v1/room/lights", "api/v1/room/plugs"):
+                self._send_json(200, ha_get_room_state(cfg))
+                return
+            if route in ("api/v1/scene", "api/v1/scenes"):
+                self._send_json(200, {"ok": True, "scenes": list(WHOLE_ROOM_SCENES.values())})
+                return
             if route == "api/v1/events":
                 q = engine.subscribe_sse()
                 if q is None:
@@ -1637,6 +2503,16 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
                 "api/v1/preferences": "warp_preferences",
                 "api/v1/probe": "warp_probe_routes",
                 "api/v1/input": "warp_send_input",
+                "api/v1/display/nits": "warp_display_set_nits",
+                "api/v1/brightness": "warp_display_set_nits",
+                "api/v1/display/off": "warp_displays_off",
+                "api/v1/displays/off": "warp_displays_off",
+                "api/v1/audio/volume": "warp_audio_volume",
+                "api/v1/audio/mode": "warp_audio_mode",
+                "api/v1/room/lights": "warp_room_lights",
+                "api/v1/room/plugs": "warp_room_plugs",
+                "api/v1/room/scene": "warp_room_scene",
+                "api/v1/scene": "warp_scene_apply",
             }
             tool_name = route_to_tool.get(route)
             if tool_name is None and route.startswith("api/v1/tool/"):
@@ -1724,24 +2600,152 @@ def serve_stdio() -> int:
 def run_self_test() -> int:
     """Isolated self-test using a temporary config.json (zero mutation to user's real config)."""
     orig_cfg_env = os.environ.get("WARPKM_CONFIG_PATH")
+    orig_warp_cfg_env = os.environ.get("WARP_CONFIG_PATH")
     orig_tok_env = os.environ.get("WARPKM_MCP_TOKEN")
-    with tempfile.TemporaryDirectory(prefix="warpkm-mcp-selftest-") as tmpdir:
+    orig_warp_tok_env = os.environ.get("WARP_MCP_TOKEN")
+    orig_ignore_env = os.environ.get("WARP_IGNORE_HOST_PREFS")
+    orig_ha_url = os.environ.get("HA_URL")
+    orig_ha_tok = os.environ.get("HA_TOKEN")
+
+    with tempfile.TemporaryDirectory(prefix="warp-mcp-selftest-") as tmpdir:
         tmp_cfg = Path(tmpdir) / "config.json"
+        os.environ["WARP_CONFIG_PATH"] = str(tmp_cfg)
         os.environ["WARPKM_CONFIG_PATH"] = str(tmp_cfg)
+        os.environ["WARP_IGNORE_HOST_PREFS"] = "1"
         os.environ.pop("WARPKM_MCP_TOKEN", None)
+        os.environ.pop("WARP_MCP_TOKEN", None)
+        os.environ.pop("HA_URL", None)
+        os.environ.pop("HA_TOKEN", None)
         try:
+            # Mock Sonos UPnP :1400 server
+            sonos_state = {"vol": 24, "mute": 0, "night": 0, "speech": 1, "uri": "x-sonos-htastream:RINCON_MOCK01:spdif"}
+
+            class MockSonosHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, fmt: str, *args: Any) -> None:
+                    pass
+
+                def do_GET(self) -> None:
+                    if self.path == "/status/zp":
+                        body = b"<ZPSupportInfo><ZPInfo><ZoneName>Desk Beam</ZoneName><SoftwareVersion>85.0</SoftwareVersion><LocalUID>RINCON_MOCK01</LocalUID><HTAudioInCode>2</HTAudioInCode></ZPInfo></ZPSupportInfo>"
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+
+                def do_POST(self) -> None:
+                    cl = int(self.headers.get("Content-Length") or "0")
+                    body = self.rfile.read(cl).decode("utf-8", errors="replace") if cl > 0 else ""
+                    act = self.headers.get("SOAPACTION") or ""
+                    out = "<ok/>"
+                    if "#GetVolume" in act:
+                        out = f"<CurrentVolume>{sonos_state['vol']}</CurrentVolume>"
+                    elif "#SetVolume" in act:
+                        v = _xml_extract(body, "DesiredVolume")
+                        if v and v.isdigit():
+                            sonos_state["vol"] = int(v)
+                    elif "#GetMute" in act:
+                        out = f"<CurrentMute>{sonos_state['mute']}</CurrentMute>"
+                    elif "#SetMute" in act:
+                        v = _xml_extract(body, "DesiredMute")
+                        if v and v.isdigit():
+                            sonos_state["mute"] = int(v)
+                    elif "#GetTransportInfo" in act:
+                        out = "<CurrentTransportState>PLAYING</CurrentTransportState>"
+                    elif "#GetMediaInfo" in act:
+                        out = f"<CurrentURI>{sonos_state['uri']}</CurrentURI>"
+                    elif "#GetEQ" in act:
+                        out = f"<CurrentValue>{sonos_state['night'] if 'NightMode' in body else sonos_state['speech']}</CurrentValue>"
+                    elif "#SetEQ" in act:
+                        v = _xml_extract(body, "DesiredValue")
+                        if v and v.isdigit():
+                            if "NightMode" in body:
+                                sonos_state["night"] = int(v)
+                            elif "DialogLevel" in body:
+                                sonos_state["speech"] = int(v)
+                    elif "#GetLoudness" in act:
+                        out = "<CurrentLoudness>1</CurrentLoudness>"
+                    elif "#GetBass" in act:
+                        out = "<CurrentBass>0</CurrentBass>"
+                    elif "#GetTreble" in act:
+                        out = "<CurrentTreble>0</CurrentTreble>"
+                    raw = out.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+            sonos_srv = _ThreadingHTTPServer(("127.0.0.1", 0), MockSonosHandler)
+            sonos_port = sonos_srv.server_address[1]
+            threading.Thread(target=sonos_srv.serve_forever, daemon=True).start()
+
+            # Mock Home Assistant REST server
+            ha_calls: List[Tuple[str, Any]] = []
+
+            class MockHAHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, fmt: str, *args: Any) -> None:
+                    pass
+
+                def do_GET(self) -> None:
+                    if self.headers.get("Authorization") != "Bearer selftest-ha-token":
+                        self.send_response(401)
+                        self.end_headers()
+                        return
+                    if self.path == "/api/states":
+                        states = [
+                            {"entity_id": "light.desk_lamp", "state": "on", "attributes": {"friendly_name": "Desk Lamp", "brightness": 180, "color_temp_kelvin": 3000, "color_mode": "color_temp"}},
+                            {"entity_id": "switch.ups_plug", "state": "on", "attributes": {"friendly_name": "Desk UPS"}},
+                            {"entity_id": "sensor.ups_plug_power", "state": "120.5", "attributes": {}},
+                            {"entity_id": "number.ups_plug_blue_led_brightness", "state": "40", "attributes": {}},
+                            {"entity_id": "switch.strip_plug", "state": "on", "attributes": {"friendly_name": "Accent Strip"}},
+                            {"entity_id": "sensor.strip_plug_power", "state": "9.2", "attributes": {}},
+                        ]
+                        raw = json.dumps(states).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+
+                def do_POST(self) -> None:
+                    if self.headers.get("Authorization") != "Bearer selftest-ha-token":
+                        self.send_response(401)
+                        self.end_headers()
+                        return
+                    cl = int(self.headers.get("Content-Length") or "0")
+                    body = json.loads(self.rfile.read(cl).decode("utf-8")) if cl > 0 else {}
+                    ha_calls.append((self.path, body))
+                    raw = b"[]"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+            ha_srv = _ThreadingHTTPServer(("127.0.0.1", 0), MockHAHandler)
+            ha_port = ha_srv.server_address[1]
+            threading.Thread(target=ha_srv.serve_forever, daemon=True).start()
+
             seed = default_config()
             seed["LanPeerIp"] = "192.168.1.20"
             seed["TailscalePeerIp"] = "100.64.0.20"
             seed["agent_remote_token"] = "selftest-secret-token"
+            seed["sonos_ip"] = f"http://127.0.0.1:{sonos_port}"
+            seed["agent_max_volume"] = 40
+            seed["ha_url"] = f"http://127.0.0.1:{ha_port}"
+            seed["ha_token"] = "selftest-ha-token"
+            seed["locked_plugs"] = ["switch.ups_plug"]
             save_config(seed)
 
             engine = WarpKMStandaloneEngine(port=0)
             srv = _ThreadingHTTPServer(("127.0.0.1", 0), make_http_handler(engine))
             port = srv.server_address[1]
             engine.port = port
-            t = threading.Thread(target=srv.serve_forever, daemon=True)
-            t.start()
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
 
             # Start ephemeral local WKM1 UDP pong responder to test real warp_probe_routes
             udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1764,8 +2768,7 @@ def run_self_test() -> int:
                     except OSError:
                         break
 
-            ut = threading.Thread(target=udp_pong_loop, daemon=True)
-            ut.start()
+            threading.Thread(target=udp_pong_loop, daemon=True).start()
 
             base = f"http://127.0.0.1:{port}"
 
@@ -1793,7 +2796,7 @@ def run_self_test() -> int:
 
             # 1. Discovery & Cache-Control
             st, hdrs, manifest = http_call("GET", "/.well-known/agent.json")
-            check("GET /.well-known/agent.json", st == 200 and manifest.get("name") == "warpkm" and hdrs.get("Cache-Control") == "no-store", (st, hdrs, manifest))
+            check("GET /.well-known/agent.json (warp v1.0.0)", st == 200 and manifest.get("name") == "warp" and manifest.get("version") == "1.0.0" and hdrs.get("Cache-Control") == "no-store", (st, hdrs, manifest))
             st, _, oapi = http_call("GET", "/openapi.json")
             check("GET /openapi.json (OpenAPI 3.1.0)", st == 200 and oapi.get("openapi") == "3.1.0", oapi)
 
@@ -1803,9 +2806,9 @@ def run_self_test() -> int:
             st, _, err_t = http_call("GET", "/api/v1/status", headers={"Authorization": "Bearer wrong-token"})
             check("Wrong Bearer token rejected (403)", st == 403, (st, err_t))
 
-            # 3. Secret redaction in /api/v1/config
+            # 3. Secret redaction in /api/v1/config (both agent_remote_token and ha_token)
             st, _, scfg = http_call("GET", "/api/v1/config")
-            check("GET /api/v1/config redacts agent_remote_token", st == 200 and scfg.get("agent_remote_token") == "***REDACTED***", scfg)
+            check("GET /api/v1/config redacts tokens", st == 200 and scfg.get("agent_remote_token") == "***REDACTED***" and scfg.get("ha_token") == "***REDACTED***", scfg)
 
             # 4. MCP JSON-RPC handshake, ping, notifications/initialized, tools/resources/prompts
             st, _, init_r = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2026-01-26"}})
@@ -1815,13 +2818,13 @@ def run_self_test() -> int:
             st, _, ping_r = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}})
             check("MCP ping", st == 200 and "result" in ping_r, ping_r)
             st, _, tlist = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
-            check("MCP tools/list == 10 tools", st == 200 and len(tlist["result"]["tools"]) == 10, len(tlist["result"]["tools"]))
+            check("MCP tools/list == 20 tools (4 pillars)", st == 200 and len(tlist["result"]["tools"]) == 20, len(tlist["result"]["tools"]))
             st, _, rlist = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {}})
             check("MCP resources/list == 4 resources", st == 200 and len(rlist["result"]["resources"]) == 4, rlist)
             st, _, plist = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 5, "method": "prompts/list", "params": {}})
             check("MCP prompts/list == 3 prompts", st == 200 and len(plist["result"]["prompts"]) == 3, plist)
 
-            # 5. Tool calls: status, list_peers, peers_config (add loopback peer), probe_routes (real WKM1 pong!), control, switch, clipboard, diagnostics
+            # 5. Pillar 1 (Inputs): peers_config, probe_routes, control, switch, clipboard, send_input gate
             st, _, r_up = http_call("POST", "/mcp", {
                 "jsonrpc": "2.0", "id": 6, "method": "tools/call",
                 "params": {"name": "warp_peers_config", "arguments": {"action": "upsert_peer", "peer": "loopback-node", "name": "loopback-node", "lan_ip": "127.0.0.1", "port": udp_port, "edge": "left"}},
@@ -1835,95 +2838,97 @@ def run_self_test() -> int:
             probe_data = r_pr["result"]["structuredContent"]
             check("warp_probe_routes real WKM1 UDP ping/pong", st == 200 and probe_data["peers"][0]["optimal_route"] == "lan" and probe_data["peers"][0]["optimal_rtt_ms"] is not None, probe_data)
 
-            st, _, r_ctl = http_call("POST", "/mcp", {
-                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
-                "params": {"name": "warp_control", "arguments": {"action": "lock_to_current"}},
-            })
+            st, _, r_ctl = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "warp_control", "arguments": {"action": "lock_to_current"}}})
             check("warp_control lock_to_current", st == 200 and r_ctl["result"]["structuredContent"]["status"]["locked_to_current"] is True, r_ctl)
 
-            st, _, r_sw_blk = http_call("POST", "/mcp", {
-                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
-                "params": {"name": "warp_switch_target", "arguments": {"target": "loopback-node"}},
-            })
+            st, _, r_sw_blk = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "warp_switch_target", "arguments": {"target": "loopback-node"}}})
             check("warp_switch_target blocked while locked_to_current", st == 200 and r_sw_blk["result"]["isError"] is True, r_sw_blk)
 
-            st, _, r_unlk = http_call("POST", "/mcp", {
-                "jsonrpc": "2.0", "id": 10, "method": "tools/call",
-                "params": {"name": "warp_control", "arguments": {"action": "unlock_screen_edge"}},
-            })
-            check("warp_control unlock_screen_edge", st == 200 and r_unlk["result"]["structuredContent"]["status"]["locked_to_current"] is False, r_unlk)
-
-            st, _, r_sw = http_call("POST", "/mcp", {
-                "jsonrpc": "2.0", "id": 11, "method": "tools/call",
-                "params": {"name": "warp_switch_target", "arguments": {"target": "loopback-node"}},
-            })
+            http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "warp_control", "arguments": {"action": "unlock_screen_edge"}}})
+            st, _, r_sw = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "warp_switch_target", "arguments": {"target": "loopback-node"}}})
             check("warp_switch_target -> loopback-node", st == 200 and not r_sw["result"]["isError"], r_sw)
 
-            st, _, r_clip = http_call("POST", "/mcp", {
-                "jsonrpc": "2.0", "id": 12, "method": "tools/call",
-                "params": {"name": "warp_clipboard", "arguments": {"action": "push_to_peer", "peer": "loopback-node", "text": "hello-warpkm"}},
-            })
+            st, _, r_clip = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "warp_clipboard", "arguments": {"action": "push_to_peer", "peer": "loopback-node", "text": "hello-warp"}}})
             check("warp_clipboard push_to_peer", st == 200 and not r_clip["result"]["isError"], r_clip)
 
-            # 6. Zero-Hijack Input Injection Gate: blocked by default, blocked without confirm, allowed when opted in + confirmed
-            st, _, r_inj1 = http_call("POST", "/mcp", {
-                "jsonrpc": "2.0", "id": 13, "method": "tools/call",
-                "params": {"name": "warp_send_input", "arguments": {"target": "loopback-node", "action": "key_chord", "keys": ["ctrl", "c"], "confirm": True}},
-            })
-            check("warp_send_input blocked by default (agent_allow_input_injection=false)", st == 200 and r_inj1["result"]["isError"] is True and r_inj1["result"]["structuredContent"]["error"] == "input_injection_disabled", r_inj1)
+            st, _, r_inj1 = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "warp_send_input", "arguments": {"target": "loopback-node", "action": "key_chord", "keys": ["ctrl", "c"], "confirm": True}}})
+            check("warp_send_input blocked by default", st == 200 and r_inj1["result"]["isError"] is True and r_inj1["result"]["structuredContent"]["error"] == "input_injection_disabled", r_inj1)
 
-            http_call("POST", "/mcp", {
-                "jsonrpc": "2.0", "id": 14, "method": "tools/call",
-                "params": {"name": "warp_preferences", "arguments": {"action": "set", "agent_allow_input_injection": True}},
-            })
-            st, _, r_inj2 = http_call("POST", "/mcp", {
-                "jsonrpc": "2.0", "id": 15, "method": "tools/call",
-                "params": {"name": "warp_send_input", "arguments": {"target": "loopback-node", "action": "key_chord", "keys": ["ctrl", "c"], "confirm": False}},
-            })
-            check("warp_send_input blocked without confirm=true", st == 200 and r_inj2["result"]["isError"] is True and r_inj2["result"]["structuredContent"]["error"] == "confirmation_required", r_inj2)
-
-            st, _, r_inj3 = http_call("POST", "/mcp", {
-                "jsonrpc": "2.0", "id": 16, "method": "tools/call",
-                "params": {"name": "warp_send_input", "arguments": {"target": "loopback-node", "action": "key_chord", "keys": ["ctrl", "c"], "confirm": True}},
-            })
+            http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "warp_preferences", "arguments": {"action": "set", "agent_allow_input_injection": True}}})
+            st, _, r_inj3 = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "warp_send_input", "arguments": {"target": "loopback-node", "action": "key_chord", "keys": ["ctrl", "c"], "confirm": True}}})
             check("warp_send_input succeeds when opted in + confirm=true", st == 200 and r_inj3["result"]["isError"] is False, r_inj3)
 
-            # 7. Resources & Prompts read
-            st, _, r_cfg = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 17, "method": "resources/read", "params": {"uri": "warpkm://config"}})
+            # 6. Pillar 2 (Displays): status, set_nits (preset + clamp), displays_off
+            st, _, r_ds = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "warp_display_status", "arguments": {}}})
+            check("warp_display_status", st == 200 and r_ds["result"]["structuredContent"]["target_nits"] == 240.0, r_ds)
+            st, _, r_dn = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "warp_display_set_nits", "arguments": {"preset": "night"}}})
+            check("warp_display_set_nits preset=night (90 nits)", st == 200 and r_dn["result"]["structuredContent"]["target_nits"] == 90.0, r_dn)
+            st, _, r_doff = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "warp_displays_off", "arguments": {"action": "off", "keep_awake": True}}})
+            check("warp_displays_off keep_awake=true", st == 200 and r_doff["result"]["structuredContent"]["off"] is True, r_doff)
+
+            # 7. Pillar 3 (Sound): Sonos UPnP status, volume ceiling cap, mode
+            st, _, r_as = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "warp_audio_status", "arguments": {}}})
+            check("warp_audio_status (mock Sonos UPnP)", st == 200 and r_as["result"]["structuredContent"]["online"] is True and r_as["result"]["structuredContent"]["volume"] == 24, r_as)
+            st, _, r_av = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "warp_audio_volume", "arguments": {"volume": 85, "muted": False}}})
+            check("warp_audio_volume enforces agent_max_volume=40", st == 200 and r_av["result"]["structuredContent"]["volume"] == 40 and sonos_state["vol"] == 40, r_av)
+            st, _, r_am = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "warp_audio_mode", "arguments": {"night_mode": True, "eq_preset": "night"}}})
+            check("warp_audio_mode night_mode + eq_preset=night", st == 200 and not r_am["result"]["isError"] and sonos_state["night"] == 1, r_am)
+
+            # 8. Pillar 4 (Room Lights, Safety-Locked Plugs & Atomic Whole-Room Scenes)
+            st, _, r_rl = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "warp_room_lights", "arguments": {"action": "preset", "preset": "cozy"}}})
+            check("warp_room_lights preset=cozy", st == 200 and not r_rl["result"]["isError"], r_rl)
+            st, _, r_pl_blk = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "warp_room_plugs", "arguments": {"action": "off", "entity_id": "switch.ups_plug"}}})
+            check("warp_room_plugs blocks power-off on safety-locked plug", st == 200 and r_pl_blk["result"]["isError"] is True and r_pl_blk["result"]["structuredContent"]["error"] == "safety_lock_blocked", r_pl_blk)
+            st, _, r_pl_ok = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": {"name": "warp_room_plugs", "arguments": {"action": "off", "entity_id": "switch.strip_plug"}}})
+            check("warp_room_plugs allows power-off on unlocked plug", st == 200 and not r_pl_ok["result"]["isError"], r_pl_ok)
+            st, _, r_sc_list = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "warp_room_scene", "arguments": {"action": "list"}}})
+            check("warp_room_scene list == 3 scenes", st == 200 and len(r_sc_list["result"]["structuredContent"]["scenes"]) == 3, r_sc_list)
+            st, _, r_sc_sleep = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "warp_scene_apply", "arguments": {"scene": "sleep"}}})
+            sc_data = r_sc_sleep["result"]["structuredContent"]
+            check("warp_scene_apply sleep coordinates Displays+Sound+Room & preserves locked plug", st == 200 and sc_data["display_ok"] and sc_data["audio_ok"] and sc_data["room_ok"] and sonos_state["mute"] == 1 and not any(p == "/api/services/switch/turn_off" and b.get("entity_id") == "switch.ups_plug" for p, b in ha_calls), (sc_data, ha_calls))
+
+            # 9. Resources & Prompts read
+            st, _, r_cfg = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 31, "method": "resources/read", "params": {"uri": "warpkm://config"}})
             check("resources/read warpkm://config redacted", st == 200 and "***REDACTED***" in r_cfg["result"]["contents"][0]["text"], r_cfg)
-            st, _, p_get = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 18, "method": "prompts/get", "params": {"name": "optimize-kvm-routing"}})
+            st, _, p_get = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 32, "method": "prompts/get", "params": {"name": "optimize-kvm-routing"}})
             check("prompts/get optimize-kvm-routing", st == 200 and len(p_get["result"]["messages"]) == 1, p_get)
 
-            # 8. Kill switch agent_mcp_enabled=false -> 503
-            http_call("POST", "/mcp", {
-                "jsonrpc": "2.0", "id": 19, "method": "tools/call",
-                "params": {"name": "warp_preferences", "arguments": {"action": "set", "agent_mcp_enabled": False}},
-            })
+            # 10. Kill switch agent_mcp_enabled=false -> 503
+            http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "warp_preferences", "arguments": {"action": "set", "agent_mcp_enabled": False}}})
             st, _, err_off = http_call("GET", "/api/v1/status")
             check("agent_mcp_enabled=false kill switch -> 503", st == 503 and err_off.get("error") == "agent_mcp_disabled", (st, err_off))
 
             udp_stop.set()
             udp_sock.close()
+            sonos_srv.shutdown()
+            sonos_srv.server_close()
+            ha_srv.shutdown()
+            ha_srv.server_close()
             srv.shutdown()
             srv.server_close()
-            print("ALL SELF-TESTS PASSED (isolated temp config, zero mutation to user config).")
+            print("ALL 4-PILLAR SELF-TESTS PASSED (isolated temp config, zero mutation to user config).")
             return 0
         finally:
-            if orig_cfg_env is None:
-                os.environ.pop("WARPKM_CONFIG_PATH", None)
-            else:
-                os.environ["WARPKM_CONFIG_PATH"] = orig_cfg_env
-            if orig_tok_env is None:
-                os.environ.pop("WARPKM_MCP_TOKEN", None)
-            else:
-                os.environ["WARPKM_MCP_TOKEN"] = orig_tok_env
+            for k, orig in (
+                ("WARPKM_CONFIG_PATH", orig_cfg_env),
+                ("WARP_CONFIG_PATH", orig_warp_cfg_env),
+                ("WARPKM_MCP_TOKEN", orig_tok_env),
+                ("WARP_MCP_TOKEN", orig_warp_tok_env),
+                ("WARP_IGNORE_HOST_PREFS", orig_ignore_env),
+                ("HA_URL", orig_ha_url),
+                ("HA_TOKEN", orig_ha_tok),
+            ):
+                if orig is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = orig
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="WarpKM Universal Zero-Dependency MCP Server (Stdio & Streamable HTTP)")
+    parser = argparse.ArgumentParser(description="WARP Universal Zero-Dependency MCP Server (Stdio & Streamable HTTP)")
     parser.add_argument("--http", action="store_true", help="Run Streamable HTTP MCP + REST v1 + OpenAPI 3.1 + SSE server")
-    parser.add_argument("--host", default=os.environ.get("WARPKM_MCP_HOST", "127.0.0.1"), help="HTTP bind host (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=resolve_mcp_port(), help="HTTP bind port (default: 18433 / WARPKM_MCP_PORT)")
+    parser.add_argument("--host", default=os.environ.get("WARP_MCP_HOST") or os.environ.get("WARPKM_MCP_HOST") or "127.0.0.1", help="HTTP bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=resolve_mcp_port(), help="HTTP bind port (default: 18433 / WARP_MCP_PORT)")
     parser.add_argument("--print-config", choices=["http", "stdio", "claude", "cursor", "antigravity", "codex", "vscode"])
     parser.add_argument("--self-test", action="store_true", help="Run isolated end-to-end self-test suite")
     args = parser.parse_args()

@@ -154,13 +154,29 @@ final class AppModel: ObservableObject {
 
     // UI navigation state (avoids SwiftUIMacros @State dependency under CLT)
     @Published var uiSelectedTab: Int = 0
+    @Published var uiSelectedInputSubTab: Int = 0
     @Published var uiSelectedPlacementTarget: RemoteTarget = .legion
     @Published var uiShowEndpointsEditor: Bool = false
     @Published var uiShowUSB4Help: Bool = false
 
+    // WARP Pillars 2, 3, 4 UI state
+    @Published var uiDisplayTargetNits: Double = 240.0
+    @Published var uiDisplayStatusText: String = "BetterDisplay / CoreDisplay ready"
+    @Published var uiAudioVolume: Double = 25.0
+    @Published var uiAudioMuted: Bool = false
+    @Published var uiAudioStatusText: String = "Sonos Beam UPnP :1400 ready"
+    @Published var uiRoomStatusText: String = "Home Assistant ready"
+    @Published var uiSceneBannerText: String = "Atomic 1-tap scenes: Focus · Cinema · Sleep"
+    @Published var uiRoomLights: [WarpLightSnapshot] = []
+    @Published var uiRoomPlugs: [WarpPlugSnapshot] = []
+
     let udp: UDPEngine
     let clipSync: ClipboardSyncService
     let input: InputController
+    let displayEngine: WarpDisplayEngine
+    let audioEngine: WarpAudioEngine
+    let roomClient: WarpRoomClient
+    let sceneCoordinator: WarpSceneCoordinator
     private(set) var agentServer: WarpKMAgentServer?
     var onMenuBarNeedsUpdate: (() -> Void)?
 
@@ -253,6 +269,10 @@ final class AppModel: ObservableObject {
         self.clipSync = ClipboardSyncService(udp: udp)
         self.input = InputController(udp: udp)
         self.input.attachClipboardSync(self.clipSync)
+        self.displayEngine = WarpDisplayEngine()
+        self.audioEngine = WarpAudioEngine()
+        self.roomClient = WarpRoomClient()
+        self.sceneCoordinator = WarpSceneCoordinator(display: self.displayEngine, audio: self.audioEngine, room: self.roomClient)
 
         udp.onPathsUpdated = { [weak self] newPaths, active in
             DispatchQueue.main.async {
@@ -505,9 +525,145 @@ final class AppModel: ObservableObject {
     func openLogFile() {
         let url = URL(fileURLWithPath: WarpLog.logPath)
         if !FileManager.default.fileExists(atPath: url.path) {
-            WarpLog.write("WarpKM v\(WKMProto.appVersion) log initialized")
+            WarpLog.write("WARP v\(WKMProto.appVersion) log initialized")
         }
         NSWorkspace.shared.open(url)
+    }
+
+    // MARK: - WARP Pillar 2/3/4 Async UI Actions (Strictly Off CGEventTap)
+
+    func refreshDisplays() {
+        let eng = displayEngine
+        Task.detached(priority: .utility) { [weak self] in
+            let snap = await eng.getStatus()
+            await MainActor.run {
+                self?.uiDisplayTargetNits = snap.targetNits
+                if snap.betterDisplayReachable {
+                    let ret = snap.retinaNits.map { "\(Int($0.rounded()))n" } ?? "n/a"
+                    self?.uiDisplayStatusText = "Retina \(ret) · Swift \(snap.swiftPresentOnMac ? "attached" : "remote") (\(snap.latencyMs) ms)"
+                } else {
+                    self?.uiDisplayStatusText = snap.error ?? "BetterDisplay :55777 offline"
+                }
+            }
+        }
+    }
+
+    func applyDisplayNits(_ nits: Double) {
+        uiDisplayTargetNits = nits
+        let eng = displayEngine
+        Task.detached(priority: .utility) { [weak self] in
+            let res = await eng.setTargetNits(nits)
+            await MainActor.run {
+                self?.uiDisplayStatusText = res.ok ? "Applied \(Int(res.targetNits)) nits · \(res.detail)" : res.detail
+            }
+        }
+    }
+
+    func setDisplaysPower(off: Bool) {
+        let eng = displayEngine
+        Task.detached(priority: .utility) { [weak self] in
+            let res = await eng.setDisplaysPower(off: off, keepAwake: true)
+            await MainActor.run {
+                self?.uiDisplayStatusText = res.detail
+            }
+        }
+    }
+
+    func refreshAudio() {
+        let aud = audioEngine
+        Task.detached(priority: .utility) { [weak self] in
+            let snap = await aud.getStatus()
+            await MainActor.run {
+                if snap.online {
+                    self?.uiAudioVolume = Double(snap.volume)
+                    self?.uiAudioMuted = snap.muted
+                    self?.uiAudioStatusText = "\(snap.roomName) · \(snap.audioInLabel) · \(snap.volume)%"
+                } else {
+                    self?.uiAudioStatusText = snap.error.isEmpty ? "Sonos Beam offline" : snap.error
+                }
+            }
+        }
+    }
+
+    func applyAudioVolume(_ vol: Int) {
+        let aud = audioEngine
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let res = await aud.setVolume(vol, enforceAgentCap: false)
+            await MainActor.run {
+                if res.ok { self?.uiAudioVolume = Double(res.volume) }
+                self?.uiAudioStatusText = "Sonos Beam: \(res.detail)"
+            }
+        }
+    }
+
+    func toggleAudioMute() {
+        let wantMute = !uiAudioMuted
+        let aud = audioEngine
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let res = await aud.setMute(wantMute)
+            await MainActor.run {
+                if res.ok { self?.uiAudioMuted = res.muted }
+                self?.uiAudioStatusText = "Sonos Beam: \(res.detail)"
+            }
+        }
+    }
+
+    func applyAudioPreset(_ preset: String?, optical: Bool = false) {
+        let aud = audioEngine
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let res = await aud.setModes(eqPreset: preset, switchOptical: optical)
+            await MainActor.run {
+                self?.uiAudioStatusText = "Sonos Beam: \(res.detail)"
+            }
+        }
+    }
+
+    func refreshRoom() {
+        let rm = roomClient
+        Task.detached(priority: .utility) { [weak self] in
+            let snap = await rm.getRoomState()
+            await MainActor.run {
+                self?.uiRoomLights = snap.lights
+                self?.uiRoomPlugs = snap.plugs
+                self?.uiRoomStatusText = snap.online
+                    ? "\(snap.lights.count) lights · \(snap.plugs.count) plugs (\(snap.elapsedMs) ms)"
+                    : (snap.error.isEmpty ? "Home Assistant offline" : snap.error)
+            }
+        }
+    }
+
+    func applyWholeRoomScene(_ sceneId: String) {
+        uiSceneBannerText = "Applying \(sceneId.uppercased()) scene…"
+        let scn = sceneCoordinator
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let rep = await scn.applyScene(sceneId)
+            await MainActor.run {
+                self?.uiSceneBannerText = "\(rep.scene.uppercased()) (\(rep.totalMs) ms): \(rep.displayDetail) · \(rep.audioDetail)"
+                self?.refreshRoom()
+            }
+        }
+    }
+
+    func toggleLight(_ light: WarpLightSnapshot) {
+        let rm = roomClient
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let res = await rm.setLights(entityIds: [light.entityId], turnOn: !light.isOn)
+            await MainActor.run {
+                self?.uiRoomStatusText = res.detail
+                self?.refreshRoom()
+            }
+        }
+    }
+
+    func togglePlug(_ plug: WarpPlugSnapshot) {
+        let rm = roomClient
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let res = await rm.setPlugPower(entityId: plug.entityId, turnOn: !plug.isOn)
+            await MainActor.run {
+                self?.uiRoomStatusText = res.detail
+                if res.ok { self?.refreshRoom() }
+            }
+        }
     }
 
     // MARK: - Physical Display Edge Portal Helpers

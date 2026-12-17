@@ -156,6 +156,12 @@ public partial class WarpKMWindow : Window
             _vm.SelectedTab = tab;
     }
 
+    private void InputSubTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string s } && int.TryParse(s, out int sub))
+            _vm.SelectedInputSubTab = sub;
+    }
+
     private void Role_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: string s } && int.TryParse(s, out int r))
@@ -245,7 +251,59 @@ public partial class WarpKMWindow : Window
 
     private void ToggleInspector_Click(object sender, RoutedEventArgs e) => _vm.InspectInputEnabled = !_vm.InspectInputEnabled;
     private void ClearInspector_Click(object sender, RoutedEventArgs e) => _vm.ClearInspectedEvents();
-    private void OpenBindings_Click(object sender, RoutedEventArgs e) => _vm.SelectedTab = 1;
+    private void OpenBindings_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.SelectedTab = 0;
+        _vm.SelectedInputSubTab = 1;
+    }
+
+    // Pillar 2 (Displays) handlers
+    private void DisplayRefresh_Click(object sender, RoutedEventArgs e) => _ = _vm.RefreshDisplaysAsync();
+    private void DisplayApply_Click(object sender, RoutedEventArgs e) => _ = _vm.ApplyDisplayNitsAsync(_vm.DisplayTargetNits);
+    private void DisplayPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string s } && double.TryParse(s, CultureInfo.InvariantCulture, out double nits))
+            _ = _vm.ApplyDisplayNitsAsync(nits);
+    }
+    private void DisplaysOff_Click(object sender, RoutedEventArgs e) => _ = _vm.SetDisplaysPowerAsync(off: true);
+    private void DisplaysWake_Click(object sender, RoutedEventArgs e) => _ = _vm.SetDisplaysPowerAsync(off: false);
+
+    // Pillar 3 (Sound) handlers
+    private void AudioRefresh_Click(object sender, RoutedEventArgs e) => _ = _vm.RefreshAudioAsync();
+    private void AudioApplyVol_Click(object sender, RoutedEventArgs e) => _ = _vm.ApplyAudioVolumeAsync(_vm.AudioVolume);
+    private void AudioToggleMute_Click(object sender, RoutedEventArgs e) => _ = _vm.ToggleAudioMuteAsync();
+    private void AudioOptical_Click(object sender, RoutedEventArgs e) => _ = _vm.ApplyAudioModeAsync(optical: true);
+    private void AudioPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string p })
+            _ = _vm.ApplyAudioModeAsync(preset: p);
+    }
+    private void AudioToggleNight_Click(object sender, RoutedEventArgs e) => _ = _vm.ApplyAudioModeAsync(night: !_vm.AudioNightMode);
+    private void AudioToggleSpeech_Click(object sender, RoutedEventArgs e) => _ = _vm.ApplyAudioModeAsync(speech: !_vm.AudioSpeechEnhancement);
+    private void AudioPinMic_Click(object sender, RoutedEventArgs e) => _vm.PinAudioGuardMic();
+
+    // Pillar 4 (Room Lights, Plugs & Scenes) handlers
+    private void RoomRefresh_Click(object sender, RoutedEventArgs e) => _ = _vm.RefreshRoomAsync();
+    private void SceneApply_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string s })
+            _ = _vm.ApplyWholeRoomSceneAsync(s);
+    }
+    private void LightPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string p })
+            _ = _vm.ApplyRoomLightPresetAsync(p);
+    }
+    private void RoomLightToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: RoomLightItemVm item })
+            _ = _vm.ToggleLightAsync(item.EntityId, item.IsOn);
+    }
+    private void RoomPlugToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: RoomPlugItemVm item })
+            _ = _vm.TogglePlugAsync(item.EntityId, item.IsOn);
+    }
     private void ToggleEndpoints_Click(object sender, RoutedEventArgs e) => _vm.ShowEndpoints = !_vm.ShowEndpoints;
     private void ToggleUsb4Help_Click(object sender, RoutedEventArgs e) => _vm.ShowUsb4Help = !_vm.ShowUsb4Help;
     private void JumpMac_Click(object sender, RoutedEventArgs e) => _vm.JumpToMac();

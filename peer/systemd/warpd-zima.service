@@ -1,0 +1,17 @@
+[Unit]
+Description=WARP Always-On Server Coordinator (Inputs + Virtual Wayland Display + Sonos Audio + Home Assistant Room Scenes)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=WARPKM_CONFIG_PATH=%h/.config/warpkm/config.json
+Environment=WLR_BACKENDS=headless
+ExecStart=/usr/local/bin/warpd -listen :48890 -clip-listen :48891 -role client -mcp-http 127.0.0.1:18433
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

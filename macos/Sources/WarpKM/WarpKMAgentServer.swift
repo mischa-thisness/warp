@@ -11,7 +11,7 @@ import Foundation
 //   - GET  /.well-known/agent.json (machine-readable agent discovery manifest)
 
 final class WarpKMAgentServer: @unchecked Sendable {
-    static let serverName = "warpkm"
+    static let serverName = "warp"
     static let serverVersion = WKMProto.appVersion
     static let defaultPort: UInt16 = 18433
     static let supportedProtocols: Set<String> = [
@@ -433,6 +433,11 @@ final class WarpKMAgentServer: @unchecked Sendable {
             if routeKey == "api/v1/topology" { return jsonResp(200, buildTopologySnapshot()) }
             if routeKey == "api/v1/config" { return jsonResp(200, buildSanitizedConfig()) }
             if routeKey == "api/v1/diagnostics" { return jsonResp(200, buildDiagnosticsSnapshot(includeInterfaces: true)) }
+            if routeKey == "api/v1/display/status" { return jsonResp(200, executeTool(name: "warp_display_status", args: [:]).1) }
+            if routeKey == "api/v1/audio/status" { return jsonResp(200, executeTool(name: "warp_audio_status", args: [:]).1) }
+            if routeKey == "api/v1/room/lights" || routeKey == "api/v1/room/status" { return jsonResp(200, executeTool(name: "warp_room_lights", args: ["action": "status"]).1) }
+            if routeKey == "api/v1/room/plugs" { return jsonResp(200, executeTool(name: "warp_room_plugs", args: ["action": "status"]).1) }
+            if routeKey == "api/v1/scene" || routeKey == "api/v1/scenes" { return jsonResp(200, executeTool(name: "warp_room_scene", args: ["action": "list"]).1) }
         }
 
         if method == "POST" {
@@ -445,6 +450,13 @@ final class WarpKMAgentServer: @unchecked Sendable {
             case "api/v1/preferences": mappedTool = "warp_preferences"
             case "api/v1/probe": mappedTool = "warp_probe_routes"
             case "api/v1/input": mappedTool = "warp_send_input"
+            case "api/v1/display/nits", "api/v1/brightness": mappedTool = "warp_display_set_nits"
+            case "api/v1/display/off", "api/v1/displays/off": mappedTool = "warp_displays_off"
+            case "api/v1/audio/volume": mappedTool = "warp_audio_volume"
+            case "api/v1/audio/mode": mappedTool = "warp_audio_mode"
+            case "api/v1/room/lights": mappedTool = "warp_room_lights"
+            case "api/v1/room/plugs": mappedTool = "warp_room_plugs"
+            case "api/v1/room/scene", "api/v1/scene": mappedTool = "warp_scene_apply"
             default:
                 mappedTool = routeKey.hasPrefix("api/v1/tool/") ? String(routeKey.dropFirst("api/v1/tool/".count)) : nil
             }
@@ -763,6 +775,173 @@ final class WarpKMAgentServer: @unchecked Sendable {
         case "warp_diagnostics":
             let includeIfaces = (args["include_network_interfaces"] as? Bool) ?? true
             return (true, buildDiagnosticsSnapshot(includeInterfaces: includeIfaces))
+
+        case "warp_display_status":
+            let disp = m.displayEngine
+            let snap = Self.runAsyncSync { await disp.getStatus() }
+            return (true, [
+                "ok": true,
+                "target_nits": snap.targetNits,
+                "betterdisplay_reachable": snap.betterDisplayReachable,
+                "latency_ms": snap.latencyMs,
+                "retina_present": snap.retinaPresent,
+                "retina_nits": snap.retinaNits as Any,
+                "swift_present_on_mac": snap.swiftPresentOnMac,
+                "swift_hdr_on_mac": snap.swiftHdrOnMac,
+                "error": snap.error ?? ""
+            ])
+
+        case "warp_display_set_nits":
+            let disp = m.displayEngine
+            let preset = ((args["preset"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var reqNits: Double? = nil
+            if !preset.isEmpty {
+                reqNits = WarpDisplayPresets.resolve(preset)
+                if reqNits == nil { return (false, ["ok": false, "error": "unknown_preset", "preset": preset]) }
+            } else if let n = (args["nits"] as? Double) ?? (args["nits"] as? Int).map(Double.init) {
+                reqNits = n
+            }
+            guard let target = reqNits else { return (false, ["ok": false, "error": "missing_nits_or_preset"]) }
+            let onlyDisp = args["display"] as? String
+            let res = Self.runAsyncSync { await disp.setTargetNits(target, onlyDisplay: onlyDisp) }
+            return (res.ok, ["ok": res.ok, "target_nits": res.targetNits, "detail": res.detail])
+
+        case "warp_displays_off":
+            let disp = m.displayEngine
+            let action = ((args["action"] as? String) ?? "off").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let keepAwake = (args["keep_awake"] as? Bool) ?? true
+            let dryRun = (args["dry_run"] as? Bool) ?? false
+            if action == "status" {
+                return (true, ["ok": true, "action": "status", "target_nits": disp.currentTargetNits])
+            }
+            let off = action != "wake"
+            let res = Self.runAsyncSync { await disp.setDisplaysPower(off: off, keepAwake: keepAwake, dryRun: dryRun) }
+            return (res.ok, ["ok": res.ok, "action": off ? "off" : "wake", "keep_awake": keepAwake, "dry_run": dryRun, "detail": res.detail])
+
+        case "warp_audio_status":
+            let aud = m.audioEngine
+            let snap = Self.runAsyncSync { await aud.getStatus() }
+            return (true, [
+                "ok": true,
+                "online": snap.online,
+                "speaker_ip": snap.speakerIp,
+                "room_name": snap.roomName,
+                "audio_in": snap.audioInLabel,
+                "transport_state": snap.transportState,
+                "volume": snap.volume,
+                "muted": snap.muted,
+                "night_mode": snap.nightMode,
+                "speech_enhancement": snap.speechEnhancement,
+                "loudness": snap.loudness,
+                "bass": snap.bass,
+                "treble": snap.treble,
+                "blink_audio_port": snap.blinkAudioPort,
+                "agent_max_volume": aud.currentMaxVolume,
+                "error": snap.error
+            ])
+
+        case "warp_audio_volume":
+            let aud = m.audioEngine
+            if let muted = args["muted"] as? Bool {
+                let res = Self.runAsyncSync { await aud.setMute(muted) }
+                if args["volume"] == nil && args["delta"] == nil {
+                    return (res.ok, ["ok": res.ok, "muted": res.muted, "detail": res.detail])
+                }
+            }
+            if let vol = args["volume"] as? Int {
+                let res = Self.runAsyncSync { await aud.setVolume(vol, enforceAgentCap: true) }
+                return (res.ok, ["ok": res.ok, "volume": res.volume, "detail": res.detail])
+            }
+            if let delta = args["delta"] as? Int {
+                let cur = Self.runAsyncSync { await aud.getStatus() }
+                let nextVol = cur.volume + delta
+                let res = Self.runAsyncSync { await aud.setVolume(nextVol, enforceAgentCap: true) }
+                return (res.ok, ["ok": res.ok, "volume": res.volume, "detail": res.detail])
+            }
+            return (false, ["ok": false, "error": "missing_volume_delta_or_muted"])
+
+        case "warp_audio_mode":
+            let aud = m.audioEngine
+            let night = args["night_mode"] as? Bool
+            let speech = args["speech_enhancement"] as? Bool
+            let loud = args["loudness"] as? Bool
+            let bass = args["bass"] as? Int
+            let treble = args["treble"] as? Int
+            let height = args["height"] as? Int
+            let preset = args["eq_preset"] as? String
+            let optical = (args["optical_spdif"] as? Bool) ?? false
+            let res = Self.runAsyncSync {
+                await aud.setModes(nightMode: night, speechEnhancement: speech, loudness: loud,
+                                   bass: bass, treble: treble, heightLevel: height,
+                                   eqPreset: preset, switchOptical: optical)
+            }
+            return (res.ok, ["ok": res.ok, "detail": res.detail])
+
+        case "warp_room_lights":
+            let rm = m.roomClient
+            let action = ((args["action"] as? String) ?? "status").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if action == "status" {
+                let snap = Self.runAsyncSync { await rm.getRoomState() }
+                let lightsArr: [[String: Any]] = snap.lights.map {
+                    ["entity_id": $0.entityId, "name": $0.friendlyName, "is_on": $0.isOn, "brightness_pct": $0.brightnessPct, "kelvin": $0.colorTempKelvin]
+                }
+                return (snap.online, ["ok": snap.online, "elapsed_ms": snap.elapsedMs, "lights": lightsArr, "error": snap.error])
+            }
+            var ids = (args["entity_ids"] as? [String]) ?? []
+            if let single = args["entity_id"] as? String, !single.isEmpty { ids.append(single) }
+            if ids.isEmpty {
+                let snap = Self.runAsyncSync { await rm.getRoomState() }
+                ids = snap.lights.filter { $0.isAvailable }.map { $0.entityId }
+            }
+            let targetIds = ids
+            if action == "off" {
+                let res = Self.runAsyncSync { await rm.setLights(entityIds: targetIds, turnOn: false) }
+                return (res.ok, ["ok": res.ok, "action": "off", "detail": res.detail])
+            }
+            if action == "preset", let p = WarpLightPreset.find((args["preset"] as? String) ?? "") {
+                let res = Self.runAsyncSync { await rm.setLights(entityIds: targetIds, turnOn: true, brightnessPct: p.brightnessPct, kelvin: p.kelvin, rgb: p.rgb) }
+                return (res.ok, ["ok": res.ok, "action": "preset", "preset": p.id, "detail": res.detail])
+            }
+            let bri = args["brightness_pct"] as? Int
+            let kel = args["kelvin"] as? Int
+            let rgb = args["rgb"] as? [Int]
+            let res = Self.runAsyncSync { await rm.setLights(entityIds: targetIds, turnOn: true, brightnessPct: bri, kelvin: kel, rgb: rgb) }
+            return (res.ok, ["ok": res.ok, "action": "on", "detail": res.detail])
+
+        case "warp_room_plugs":
+            let rm = m.roomClient
+            let action = ((args["action"] as? String) ?? "status").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if action == "status" {
+                let snap = Self.runAsyncSync { await rm.getRoomState() }
+                let plugsArr: [[String: Any]] = snap.plugs.map {
+                    ["entity_id": $0.entityId, "name": $0.friendlyName, "is_on": $0.isOn, "safety_locked": $0.safetyLocked, "power_watts": $0.powerWatts]
+                }
+                return (snap.online, ["ok": snap.online, "elapsed_ms": snap.elapsedMs, "plugs": plugsArr, "error": snap.error])
+            }
+            guard let eid = args["entity_id"] as? String, !eid.isEmpty else {
+                return (false, ["ok": false, "error": "missing_entity_id"])
+            }
+            if action == "lock" || action == "unlock" {
+                let locked = (action == "lock")
+                rm.setPlugSafetyLock(entityId: eid, locked: locked)
+                return (true, ["ok": true, "entity_id": eid, "safety_locked": locked])
+            }
+            guard action == "on" || action == "off" else { return (false, ["ok": false, "error": "unknown_action", "action": action]) }
+            let wantOn = (action == "on")
+            let res = Self.runAsyncSync { await rm.setPlugPower(entityId: eid, turnOn: wantOn) }
+            return (res.ok, ["ok": res.ok, "entity_id": eid, "action": action, "detail": res.detail])
+
+        case "warp_room_scene", "warp_scene_apply":
+            let scn = m.sceneCoordinator
+            let action = ((args["action"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let sceneId = ((args["scene"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if action == "list" || (action.isEmpty && sceneId.isEmpty) {
+                let list = WarpSceneSpec.builtIn.map { ["id": $0.id, "label": $0.label, "description": $0.description] }
+                return (true, ["ok": true, "scenes": list])
+            }
+            let dryRun = (args["dry_run"] as? Bool) ?? false
+            let rep = Self.runAsyncSync { await scn.applyScene(sceneId, dryRun: dryRun) }
+            return (rep.ok, rep.toDict())
 
         default:
             return (false, ["ok": false, "error": "unknown_tool", "tool": name])
@@ -1251,8 +1430,30 @@ final class WarpKMAgentServer: @unchecked Sendable {
         toolDef("warp_preferences", "Read or Update KVM Preferences & Guardrails", "Get (secrets redacted) or set preferences, hotkeys, pointer scaling, edge dwell, and safety flags.", ["action": ["type": "string", "enum": ["get", "set"]], "local_name": ["type": "string"], "role": ["type": "string", "enum": ["dual", "host", "client"]], "transport": ["type": "string", "enum": ["auto", "usb4", "lan", "tailscale"]], "polling_rate_hz": ["type": "integer"], "sensitivity": ["type": "number"], "barrier_ms": ["type": "integer"], "swap_cmd_ctrl": ["type": "boolean"], "clipboard_sync": ["type": "boolean"], "scroll_natural": ["type": "boolean"], "hotkey_toggle": ["type": "string"], "hotkey_panic": ["type": "string"], "binding_preset": ["type": "string"], "agent_mcp_enabled": ["type": "boolean"], "agent_allow_input_injection": ["type": "boolean"]], required: ["action"]),
         toolDef("warp_probe_routes", "Probe Live Multi-Transport UDP Latency", "Send real WKM1 MsgPing UDP probes across USB4, LAN, and Tailscale routes and report optimal route.", ["peer": ["type": "string"], "samples": ["type": "integer"], "timeout_ms": ["type": "integer"]], readOnly: true),
         toolDef("warp_send_input", "Inject Synthetic Input via WKM1 (Opt-In)", "Strictly gated by agent_allow_input_injection=true (default false) AND confirm=true.", ["target": ["type": "string"], "action": ["type": "string", "enum": ["key_chord", "type_text", "mouse_move", "mouse_click", "mouse_wheel", "release_all"]], "keys": ["type": "array", "items": ["type": "string"]], "text": ["type": "string"], "dx": ["type": "integer"], "dy": ["type": "integer"], "button": ["type": "string", "enum": ["left", "right", "middle", "x1", "x2"]], "confirm": ["type": "boolean"]], required: ["target", "action", "confirm"], destructive: true, idempotent: false),
-        toolDef("warp_diagnostics", "Run KVM Health & Permissions Diagnostics", "Check UDP :48890 socket, USB4 interface, Accessibility permissions, portal overlaps, and config validity.", ["include_network_interfaces": ["type": "boolean"]], readOnly: true)
+        toolDef("warp_diagnostics", "Run KVM Health & Permissions Diagnostics", "Check UDP :48890 socket, USB4 interface, Accessibility permissions, portal overlaps, and config validity.", ["include_network_interfaces": ["type": "boolean"]], readOnly: true),
+        toolDef("warp_display_status", "Get Unified Display Luminance Status", "Query macOS Retina/Swift BetterDisplay luminance and target nits.", [:], readOnly: true),
+        toolDef("warp_display_set_nits", "Set Calibrated Display Brightness (Nits)", "Set target luminance in nits or apply a lighting preset.", ["nits": ["type": "number"], "preset": ["type": "string"], "display": ["type": "string"]]),
+        toolDef("warp_displays_off", "Control Display Power (Keep-Awake / Wake)", "Turn displays off with caffeinate keep-awake or wake displays.", ["action": ["type": "string", "enum": ["off", "wake", "status"]], "keep_awake": ["type": "boolean"], "dry_run": ["type": "boolean"]], idempotent: false),
+        toolDef("warp_audio_status", "Get Sonos Beam & Desk Audio Status", "Query Sonos Beam UPnP :1400 volume, mute, Night Sound, Speech Enhancement, and EQ.", [:], readOnly: true),
+        toolDef("warp_audio_volume", "Control Sonos Beam Volume & Mute", "Set volume (bounded by agent_max_volume), delta step, or mute/unmute.", ["volume": ["type": "integer"], "delta": ["type": "integer"], "muted": ["type": "boolean"]], idempotent: false),
+        toolDef("warp_audio_mode", "Configure Sonos Beam EQ, Modes & Optical Input", "Toggle Night Sound, Speech Enhancement, Loudness, EQ, preset, or Optical SPDIF.", ["night_mode": ["type": "boolean"], "speech_enhancement": ["type": "boolean"], "loudness": ["type": "boolean"], "bass": ["type": "integer"], "treble": ["type": "integer"], "height": ["type": "integer"], "eq_preset": ["type": "string"], "optical_spdif": ["type": "boolean"]]),
+        toolDef("warp_room_lights", "Inspect or Control Home Assistant Smart Lights", "Query or control room bulbs (on/off, brightness_pct, kelvin, rgb, preset).", ["action": ["type": "string", "enum": ["status", "on", "off", "preset"]], "entity_id": ["type": "string"], "entity_ids": ["type": "array", "items": ["type": "string"]], "brightness_pct": ["type": "integer"], "kelvin": ["type": "integer"], "rgb": ["type": "array", "items": ["type": "integer"]], "preset": ["type": "string"]], idempotent: false),
+        toolDef("warp_room_plugs", "Inspect, Toggle or Safety-Lock Smart Plugs", "Query or toggle smart plugs with safety-lock enforcement.", ["action": ["type": "string", "enum": ["status", "on", "off", "lock", "unlock"]], "entity_id": ["type": "string"]], idempotent: false),
+        toolDef("warp_room_scene", "List or Trigger Whole-Room Scenes", "List or apply Focus, Cinema, or Sleep scenes across Displays, Sound, and Room.", ["action": ["type": "string", "enum": ["list", "apply"]], "scene": ["type": "string", "enum": ["focus", "cinema", "sleep"]], "dry_run": ["type": "boolean"]], idempotent: false),
+        toolDef("warp_scene_apply", "Apply Atomic 1-Tap Whole-Room Scene", "Atomically apply Focus, Cinema, or Sleep across Displays, Sound, and Room.", ["scene": ["type": "string", "enum": ["focus", "cinema", "sleep"]], "dry_run": ["type": "boolean"]], required: ["scene"], idempotent: false)
     ]
+
+    private static func runAsyncSync<T: Sendable>(_ op: @escaping @Sendable () async -> T) -> T {
+        let sem = DispatchSemaphore(value: 0)
+        final class Box<V>: @unchecked Sendable { var value: V? }
+        let box = Box<T>()
+        Task.detached(priority: .userInitiated) {
+            box.value = await op()
+            sem.signal()
+        }
+        sem.wait()
+        return box.value!
+    }
 
     static let resourcesSpec: [[String: Any]] = [
         ["uri": "warpkm://status", "name": "Live WarpKM Status", "mimeType": "application/json"],

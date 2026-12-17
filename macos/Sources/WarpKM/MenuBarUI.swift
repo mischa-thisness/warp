@@ -56,12 +56,12 @@ struct WarpKMPopoverView: View {
                 Divider().opacity(0.35)
             }
 
-            // Tab selector
+            // Unified 4-pillar tab selector (Inputs · Displays · Sound · Room)
             Picker("", selection: $model.uiSelectedTab) {
-                Text("Control").tag(0)
-                Text("Bindings").tag(1)
-                Text("Latency").tag(2)
-                Text("Tuning").tag(3)
+                Text("Inputs").tag(0)
+                Text("Displays").tag(1)
+                Text("Sound").tag(2)
+                Text("Room").tag(3)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -72,13 +72,30 @@ struct WarpKMPopoverView: View {
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(spacing: 10) {
                     if model.uiSelectedTab == 0 {
-                        controlTab
+                        Picker("", selection: $model.uiSelectedInputSubTab) {
+                            Text("Control").tag(0)
+                            Text("Bindings").tag(1)
+                            Text("Latency").tag(2)
+                            Text("Tuning").tag(3)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+
+                        if model.uiSelectedInputSubTab == 0 {
+                            controlTab
+                        } else if model.uiSelectedInputSubTab == 1 {
+                            bindingsTab
+                        } else if model.uiSelectedInputSubTab == 2 {
+                            latencyLabTab
+                        } else {
+                            tuningTab
+                        }
                     } else if model.uiSelectedTab == 1 {
-                        bindingsTab
+                        displaysTab
                     } else if model.uiSelectedTab == 2 {
-                        latencyLabTab
+                        soundTab
                     } else {
-                        tuningTab
+                        roomTab
                     }
                 }
                 .padding(.horizontal, 16)
@@ -113,7 +130,7 @@ struct WarpKMPopoverView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text("WarpKM")
+                    Text("WARP")
                         .font(.system(size: 14, weight: .bold))
                     Text(statusBadgeText)
                         .font(.system(size: 10, weight: .semibold))
@@ -1103,7 +1120,8 @@ struct WarpKMPopoverView: View {
                 Toggle("Smart Mac ↔ Win Modifier Swap (⌘ ↔ Ctrl)", isOn: $model.swapCmdCtrl)
                     .font(.system(size: 11.5))
                 Button {
-                    model.uiSelectedTab = 1
+                    model.uiSelectedTab = 0
+                    model.uiSelectedInputSubTab = 1
                 } label: {
                     Label("Customize Keychron Keys & Mouse Buttons…", systemImage: "keyboard")
                         .font(.system(size: 11))
@@ -1197,6 +1215,149 @@ struct WarpKMPopoverView: View {
                     .font(.system(size: 10.5))
                 }
                 .padding(.top, 2)
+            }
+        }
+    }
+
+    // MARK: - Pillar 2: Displays Tab
+
+    private var displaysTab: some View {
+        VStack(spacing: 10) {
+            sectionCard(title: "Master Luminance (Calibrated Nits)", icon: "sun.max") {
+                HStack {
+                    Text("Target Brightness").font(.system(size: 11.5))
+                    Spacer()
+                    Text("\(Int(model.uiDisplayTargetNits.rounded())) nits")
+                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(.cyan)
+                }
+                Slider(value: $model.uiDisplayTargetNits, in: 15...500, step: 5)
+                HStack(spacing: 6) {
+                    ForEach([("Night", 90.0), ("Dim", 140.0), ("Match", 240.0), ("Max", 450.0)], id: \.0) { item in
+                        Button(item.0) { model.applyDisplayNits(item.1) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+                HStack(spacing: 8) {
+                    Button("Apply Nits") { model.applyDisplayNits(model.uiDisplayTargetNits) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    Button("Refresh") { model.refreshDisplays() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                Text(model.uiDisplayStatusText)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(.secondary)
+                HStack(spacing: 8) {
+                    Button("Displays Off (Keep Awake)") { model.setDisplaysPower(off: true) }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .controlSize(.small)
+                    Button("Wake") { model.setDisplaysPower(off: false) }
+                        .buttonStyle(.bordered)
+                        .tint(.green)
+                        .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    // MARK: - Pillar 3: Sound Tab
+
+    private var soundTab: some View {
+        VStack(spacing: 10) {
+            sectionCard(title: "Sonos Beam (UPnP :1400)", icon: "speaker.wave.2") {
+                Text(model.uiAudioStatusText)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(.cyan)
+                HStack {
+                    Text("Volume").font(.system(size: 11.5))
+                    Spacer()
+                    Text("\(Int(model.uiAudioVolume.rounded()))%")
+                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                }
+                Slider(value: $model.uiAudioVolume, in: 0...100, step: 1)
+                HStack(spacing: 6) {
+                    Button("Set Vol") { model.applyAudioVolume(Int(model.uiAudioVolume.rounded())) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    Button(model.uiAudioMuted ? "Unmute" : "Mute") { model.toggleAudioMute() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("Optical SPDIF") { model.applyAudioPreset(nil, optical: true) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("Refresh") { model.refreshAudio() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                HStack(spacing: 6) {
+                    ForEach(WarpAudioEqPreset.all) { p in
+                        Button(p.name) { model.applyAudioPreset(p.id) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Pillar 4: Room Lights, Plugs & Whole-Room Scenes Tab
+
+    private var roomTab: some View {
+        VStack(spacing: 10) {
+            sectionCard(title: "Atomic 1-Tap Whole-Room Scenes", icon: "sparkles") {
+                Text(model.uiSceneBannerText)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.cyan)
+                HStack(spacing: 8) {
+                    Button("Focus") { model.applyWholeRoomScene("focus") }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    Button("Cinema") { model.applyWholeRoomScene("cinema") }
+                        .buttonStyle(.bordered)
+                        .tint(.purple)
+                        .controlSize(.small)
+                    Button("Sleep") { model.applyWholeRoomScene("sleep") }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .controlSize(.small)
+                }
+            }
+
+            sectionCard(title: "Room Lights & Safety-Locked Plugs", icon: "lightbulb") {
+                HStack {
+                    Text(model.uiRoomStatusText)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button("Refresh") { model.refreshRoom() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+                ForEach(model.uiRoomLights) { light in
+                    HStack {
+                        Text(light.shortName).font(.system(size: 11))
+                        Spacer()
+                        Button(light.isOn ? "\(light.brightnessPct)%" : "Off") { model.toggleLight(light) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                }
+                ForEach(model.uiRoomPlugs) { plug in
+                    HStack {
+                        Text(plug.shortName).font(.system(size: 11))
+                        Spacer()
+                        Text(String(format: "%.1f W", plug.powerWatts))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.cyan)
+                        Button(plug.safetyLocked && plug.isOn ? "Locked" : (plug.isOn ? "Off" : "On")) { model.togglePlug(plug) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                }
             }
         }
     }

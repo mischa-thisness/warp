@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	mcpServerName    = "warpkm"
-	mcpServerVersion = "0.6.1"
+	mcpServerName    = "warp"
+	mcpServerVersion = "1.0.0"
 	mcpDefaultPort   = 18433
 )
 
@@ -85,6 +85,15 @@ type warpPeerConfig struct {
 	AgentMcpPort             int             `json:"agent_mcp_port"`
 	AgentRemoteToken         string          `json:"agent_remote_token"`
 	AgentAllowInputInjection bool            `json:"agent_allow_input_injection"`
+	SonosIP                  string          `json:"sonos_ip"`
+	SonosRincon              string          `json:"sonos_rincon"`
+	BeamLinkPeerIP           string          `json:"beam_link_peer_ip"`
+	AgentMaxVolume           int             `json:"agent_max_volume"`
+	AgentMinNits             float64         `json:"agent_min_nits"`
+	AgentMaxNits             float64         `json:"agent_max_nits"`
+	HaURL                    string          `json:"ha_url"`
+	HaToken                  string          `json:"ha_token"`
+	LockedPlugs              []string        `json:"locked_plugs"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -120,6 +129,10 @@ func defaultWarpPeerConfig() warpPeerConfig {
 		AgentMcpPort:             mcpDefaultPort,
 		AgentRemoteToken:         "",
 		AgentAllowInputInjection: false,
+		AgentMaxVolume:           50,
+		AgentMinNits:             15,
+		AgentMaxNits:             450,
+		LockedPlugs:              []string{},
 	}
 }
 
@@ -131,7 +144,7 @@ func (c *warpPeerConfig) mcpEnabled() bool {
 }
 
 func resolveConfigPath() string {
-	if p := strings.TrimSpace(os.Getenv("WARPKM_CONFIG_PATH")); p != "" {
+	if p := firstNonEmptyStr(os.Getenv("WARP_CONFIG_PATH"), os.Getenv("WARPKM_CONFIG_PATH")); p != "" {
 		return p
 	}
 	home, _ := os.UserHomeDir()
@@ -175,6 +188,18 @@ func loadWarpPeerConfig(path string) warpPeerConfig {
 	if cfg.ExtraPeers == nil {
 		cfg.ExtraPeers = []extraPeerCfg{}
 	}
+	if cfg.AgentMaxVolume < 5 || cfg.AgentMaxVolume > 100 {
+		cfg.AgentMaxVolume = 50
+	}
+	if cfg.AgentMinNits < 15 {
+		cfg.AgentMinNits = 15
+	}
+	if cfg.AgentMaxNits < cfg.AgentMinNits || cfg.AgentMaxNits > 500 {
+		cfg.AgentMaxNits = 450
+	}
+	if cfg.LockedPlugs == nil {
+		cfg.LockedPlugs = []string{}
+	}
 	return cfg
 }
 
@@ -212,12 +237,17 @@ func loadEndpointsFromConfig(path string) []PeerEndpoint {
 	return parseEndpoints(strings.Join(parts, ","))
 }
 
-// MCPServer exposes Streamable HTTP MCP, REST v1, OpenAPI 3.1, Agent Manifest, SSE, and stdio MCP.
+// MCPServer exposes Streamable HTTP MCP, REST v1, OpenAPI 3.1, Agent Manifest, SSE, and stdio MCP
+// across all 4 WARP pillars (Inputs, Displays, Sound, Room Lights & Plugs).
 type MCPServer struct {
 	agent     *Agent
 	cfgPath   string
 	sessionID string
 	port      int
+
+	disp *LinuxDisplayEngine
+	aud  *LinuxAudioEngine
+	room *HomeAssistantRoomEngine
 
 	mu         sync.Mutex
 	httpSrv    *http.Server
@@ -228,7 +258,7 @@ type MCPServer struct {
 func newMCPServer(agent *Agent, cfgPath string) *MCPServer {
 	cfg := loadWarpPeerConfig(cfgPath)
 	p := cfg.AgentMcpPort
-	if ep := strings.TrimSpace(os.Getenv("WARPKM_MCP_PORT")); ep != "" {
+	if ep := firstNonEmptyStr(os.Getenv("WARP_MCP_PORT"), os.Getenv("WARPKM_MCP_PORT")); ep != "" {
 		if n, err := strconv.Atoi(ep); err == nil && n > 0 && n <= 65535 {
 			p = n
 		}
@@ -236,15 +266,18 @@ func newMCPServer(agent *Agent, cfgPath string) *MCPServer {
 	return &MCPServer{
 		agent:      agent,
 		cfgPath:    cfgPath,
-		sessionID:  fmt.Sprintf("warpkmgo-%08x", randUint32()),
+		sessionID:  fmt.Sprintf("warpgo-%08x", randUint32()),
 		port:       p,
+		disp:       newLinuxDisplayEngine(),
+		aud:        newLinuxAudioEngine(),
+		room:       newHomeAssistantRoomEngine(),
 		sseClients: make(map[chan string]struct{}),
 		activeNode: "local",
 	}
 }
 
 func (s *MCPServer) resolveToken(cfg warpPeerConfig) string {
-	if env := strings.TrimSpace(os.Getenv("WARPKM_MCP_TOKEN")); env != "" {
+	if env := firstNonEmptyStr(os.Getenv("WARP_MCP_TOKEN"), os.Getenv("WARPKM_MCP_TOKEN")); env != "" {
 		return env
 	}
 	return strings.TrimSpace(cfg.AgentRemoteToken)
@@ -273,7 +306,7 @@ func (s *MCPServer) authorizeHTTP(r *http.Request, cfg warpPeerConfig) bool {
 	if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
 		provided = strings.TrimSpace(auth[7:])
 	}
-	if tok := strings.TrimSpace(r.Header.Get("X-WarpKM-Token")); tok != "" {
+	if tok := firstNonEmptyStr(r.Header.Get("X-Warp-Token"), r.Header.Get("X-WarpKM-Token")); tok != "" {
 		provided = tok
 	}
 	if isLoopbackRemote(r.RemoteAddr) {
@@ -470,6 +503,18 @@ func (s *MCPServer) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 		case "api/v1/diagnostics":
 			writeJSON(w, http.StatusOK, s.buildDiagnostics(true))
 			return
+		case "api/v1/display/status", "api/v1/displays":
+			writeJSON(w, http.StatusOK, s.disp.GetStatus(cfg))
+			return
+		case "api/v1/audio/status", "api/v1/sound":
+			writeJSON(w, http.StatusOK, s.aud.GetStatus(cfg))
+			return
+		case "api/v1/room/status", "api/v1/room/lights", "api/v1/room/plugs":
+			writeJSON(w, http.StatusOK, s.room.GetRoomState(cfg))
+			return
+		case "api/v1/scene", "api/v1/scenes":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "scenes": wholeRoomScenes})
+			return
 		}
 	}
 
@@ -490,6 +535,22 @@ func (s *MCPServer) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 			toolName = "warp_probe_routes"
 		case "api/v1/input":
 			toolName = "warp_send_input"
+		case "api/v1/display/nits", "api/v1/brightness":
+			toolName = "warp_display_set_nits"
+		case "api/v1/display/off", "api/v1/displays/off":
+			toolName = "warp_displays_off"
+		case "api/v1/audio/volume":
+			toolName = "warp_audio_volume"
+		case "api/v1/audio/mode":
+			toolName = "warp_audio_mode"
+		case "api/v1/room/lights":
+			toolName = "warp_room_lights"
+		case "api/v1/room/plugs":
+			toolName = "warp_room_plugs"
+		case "api/v1/room/scene":
+			toolName = "warp_room_scene"
+		case "api/v1/scene":
+			toolName = "warp_scene_apply"
 		default:
 			if strings.HasPrefix(route, "api/v1/tool/") {
 				toolName = strings.TrimPrefix(route, "api/v1/tool/")
@@ -619,10 +680,10 @@ func (s *MCPServer) processJSONRPC(req map[string]any) map[string]any {
 				},
 				"serverInfo": map[string]any{
 					"name":    mcpServerName,
-					"title":   "WarpKM Go Peer KVM",
+					"title":   "WARP Unified Desk Control (Go Daemon)",
 					"version": mcpServerVersion,
 				},
-				"instructions": "Controls WarpKM ultra-low-latency 26-byte UDP WKM1 KVM peer. Call warp_status or warp_list_peers first; warp_send_input requires agent_allow_input_injection=true and confirm=true.",
+				"instructions": "Controls WARP across 4 isolated pillars: Inputs (26B WKM1 UDP :48890), Displays (ddcutil/Wayland/headless), Sound (PipeWire + 4ms BLNK :18422 + Sonos UPnP :1400), and Room Lights/Plugs + Whole-Room Scenes (Focus/Cinema/Sleep). Call warp_status first; warp_send_input requires agent_allow_input_injection=true and confirm=true; safety-locked plugs refuse power-off.",
 			},
 		}
 	case "ping":
@@ -652,14 +713,20 @@ func (s *MCPServer) processJSONRPC(req map[string]any) map[string]any {
 		uri, _ := params["uri"].(string)
 		var data any
 		switch uri {
-		case "warpkm://status":
+		case "warpkm://status", "warp://status":
 			data = s.buildStatus()
-		case "warpkm://peers":
+		case "warpkm://peers", "warp://peers":
 			data = s.buildPeers(true)
-		case "warpkm://topology":
+		case "warpkm://topology", "warp://topology":
 			data = s.buildTopology()
-		case "warpkm://config":
+		case "warpkm://config", "warp://config":
 			data = s.buildSanitizedConfig()
+		case "warp://displays":
+			data = s.disp.GetStatus(loadWarpPeerConfig(s.cfgPath))
+		case "warp://audio":
+			data = s.aud.GetStatus(loadWarpPeerConfig(s.cfgPath))
+		case "warp://room":
+			data = s.room.GetRoomState(loadWarpPeerConfig(s.cfgPath))
 		default:
 			return map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32602, "message": "Unknown resource URI: " + uri}}
 		}
@@ -939,6 +1006,44 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 			cfg.AgentAllowInputInjection = v
 			updated["agent_allow_input_injection"] = v
 		}
+		if _, ok := args["sonos_ip"]; ok {
+			cfg.SonosIP = strings.TrimSpace(getArgStr(args, "sonos_ip"))
+			updated["sonos_ip"] = cfg.SonosIP
+		}
+		if _, ok := args["sonos_rincon"]; ok {
+			cfg.SonosRincon = strings.TrimSpace(getArgStr(args, "sonos_rincon"))
+			updated["sonos_rincon"] = cfg.SonosRincon
+		}
+		if _, ok := args["beam_link_peer_ip"]; ok {
+			cfg.BeamLinkPeerIP = strings.TrimSpace(getArgStr(args, "beam_link_peer_ip"))
+			updated["beam_link_peer_ip"] = cfg.BeamLinkPeerIP
+		}
+		if raw, ok := args["agent_max_volume"]; ok {
+			cfg.AgentMaxVolume = clampInt(toInt(raw, cfg.AgentMaxVolume), 5, 100)
+			updated["agent_max_volume"] = cfg.AgentMaxVolume
+		}
+		if raw, ok := args["agent_min_nits"]; ok {
+			cfg.AgentMinNits = clampFloat(toFloat(raw, cfg.AgentMinNits), 15, 450)
+			updated["agent_min_nits"] = cfg.AgentMinNits
+		}
+		if raw, ok := args["agent_max_nits"]; ok {
+			cfg.AgentMaxNits = clampFloat(toFloat(raw, cfg.AgentMaxNits), cfg.AgentMinNits, 500)
+			updated["agent_max_nits"] = cfg.AgentMaxNits
+		}
+		if _, ok := args["ha_url"]; ok {
+			cfg.HaURL = strings.TrimSpace(getArgStr(args, "ha_url"))
+			updated["ha_url"] = cfg.HaURL
+		}
+		if rawPlugs, ok := args["locked_plugs"].([]any); ok {
+			lp := make([]string, 0, len(rawPlugs))
+			for _, it := range rawPlugs {
+				if ps := strings.TrimSpace(fmt.Sprintf("%v", it)); ps != "" {
+					lp = append(lp, ps)
+				}
+			}
+			cfg.LockedPlugs = lp
+			updated["locked_plugs"] = lp
+		}
 		_ = saveWarpPeerConfig(s.cfgPath, cfg)
 		s.broadcastStatus()
 		return true, map[string]any{"ok": true, "updated": updated, "preferences": s.buildPreferences(cfg)}
@@ -965,6 +1070,227 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 	case "warp_diagnostics":
 		incIf := getArgBool(args, "include_network_interfaces", true)
 		return true, s.buildDiagnostics(incIf)
+
+	case "warp_display_status":
+		st := s.disp.GetStatus(cfg)
+		return true, structToMap(st)
+
+	case "warp_display_set_nits":
+		preset := strings.ToLower(strings.TrimSpace(getArgStr(args, "preset")))
+		nits := toFloat(args["nits"], -1)
+		if preset != "" {
+			if pv, ok := DisplayPresetNits[preset]; ok {
+				nits = pv
+			} else {
+				return false, map[string]any{"ok": false, "error": "unknown_display_preset", "preset": preset}
+			}
+		}
+		if nits <= 0 {
+			return false, map[string]any{"ok": false, "error": "missing_nits_or_preset"}
+		}
+		ok, applied, detail := s.disp.SetTargetNits(nits, cfg.AgentMinNits, cfg.AgentMaxNits)
+		return ok, map[string]any{"ok": ok, "target_nits": applied, "preset": preset, "detail": detail}
+
+	case "warp_displays_off":
+		act := strings.ToLower(strings.TrimSpace(getArgStr(args, "action")))
+		off := act != "wake" && act != "on"
+		keepAwake := getArgBool(args, "keep_awake", true)
+		dryRun := getArgBool(args, "dry_run", false)
+		ok, detail := s.disp.SetDisplaysPower(off, keepAwake, dryRun)
+		return ok, map[string]any{"ok": ok, "off": off, "keep_awake": keepAwake, "dry_run": dryRun, "detail": detail}
+
+	case "warp_audio_status":
+		var pwNote string
+		if getArgBool(args, "ensure_pipewire_sink", false) {
+			_, pwNote = s.aud.EnsurePipeWireVirtualSink()
+		}
+		snap := s.aud.GetStatus(cfg)
+		m := structToMap(snap)
+		m["ok"] = true
+		if pwNote != "" {
+			m["pipewire_action"] = pwNote
+		}
+		return true, m
+
+	case "warp_audio_volume":
+		out := map[string]any{"ok": true}
+		hasAny := false
+		if rawVol, ok := args["volume"]; ok && rawVol != nil {
+			hasAny = true
+			okV, applied, det := s.aud.SetVolume(cfg, toInt(rawVol, 25))
+			out["volume"] = applied
+			out["volume_detail"] = det
+			if !okV {
+				out["ok"] = false
+				out["error"] = det
+				return false, out
+			}
+		}
+		if _, hasMuted := args["muted"]; hasMuted {
+			hasAny = true
+			mv := getArgBool(args, "muted", false)
+			okM, det := s.aud.SetMute(cfg, mv)
+			out["muted"] = mv
+			out["mute_detail"] = det
+			if !okM {
+				out["ok"] = false
+				out["error"] = det
+				return false, out
+			}
+		} else if _, hasMute := args["mute"]; hasMute {
+			hasAny = true
+			mv := getArgBool(args, "mute", false)
+			okM, det := s.aud.SetMute(cfg, mv)
+			out["muted"] = mv
+			out["mute_detail"] = det
+			if !okM {
+				out["ok"] = false
+				out["error"] = det
+				return false, out
+			}
+		}
+		if !hasAny {
+			return false, map[string]any{"ok": false, "error": "missing_volume_or_muted"}
+		}
+		return true, out
+
+	case "warp_audio_mode":
+		if getArgBool(args, "ensure_pipewire_sink", false) {
+			okPW, msgPW := s.aud.EnsurePipeWireVirtualSink()
+			return okPW, map[string]any{"ok": okPW, "pipewire_sink": PipeWireSinkName, "detail": msgPW}
+		}
+		var upd AudioModeUpdate
+		if _, ok := args["night_mode"]; ok {
+			v := getArgBool(args, "night_mode", false)
+			upd.NightMode = &v
+		}
+		if _, ok := args["speech_enhancement"]; ok {
+			v := getArgBool(args, "speech_enhancement", false)
+			upd.SpeechEnhancement = &v
+		}
+		if _, ok := args["loudness"]; ok {
+			v := getArgBool(args, "loudness", false)
+			upd.Loudness = &v
+		}
+		if raw, ok := args["bass"]; ok && raw != nil {
+			v := toInt(raw, 0)
+			upd.Bass = &v
+		}
+		if raw, ok := args["treble"]; ok && raw != nil {
+			v := toInt(raw, 0)
+			upd.Treble = &v
+		}
+		if raw, ok := args["height"]; ok && raw != nil {
+			v := toInt(raw, 0)
+			upd.Height = &v
+		}
+		upd.EqPreset = strings.TrimSpace(getArgStr(args, "eq_preset"))
+		upd.OpticalSPDIF = getArgBool(args, "optical_spdif", false)
+		upd.PlayURI = strings.TrimSpace(getArgStr(args, "play_uri"))
+		ok, det := s.aud.SetModes(cfg, upd)
+		return ok, map[string]any{"ok": ok, "detail": det}
+
+	case "warp_room_lights":
+		act := strings.ToLower(strings.TrimSpace(getArgStr(args, "action")))
+		if act == "" || act == "status" {
+			return true, structToMap(s.room.GetRoomState(cfg))
+		}
+		var eids []string
+		if rawList, ok := args["entity_ids"].([]any); ok {
+			for _, it := range rawList {
+				if sv := strings.TrimSpace(fmt.Sprintf("%v", it)); sv != "" {
+					eids = append(eids, sv)
+				}
+			}
+		}
+		if one := strings.TrimSpace(getArgStr(args, "entity_id")); one != "" {
+			eids = append(eids, one)
+		}
+		if act == "off" {
+			ok, det := s.room.ControlLights(cfg, eids, false, nil, nil, nil)
+			return ok, map[string]any{"ok": ok, "action": "off", "detail": det}
+		}
+		var briPtr, kelPtr *int
+		var rgb []int
+		if act == "preset" || getArgStr(args, "preset") != "" {
+			pid := strings.ToLower(strings.TrimSpace(getArgStr(args, "preset")))
+			p, exists := roomLightPresets[pid]
+			if !exists {
+				return false, map[string]any{"ok": false, "error": "unknown_light_preset", "preset": pid}
+			}
+			b := p.BrightnessPct
+			briPtr = &b
+			if p.Kelvin > 0 {
+				k := p.Kelvin
+				kelPtr = &k
+			}
+			rgb = p.RGB
+		} else if act == "on" {
+			if raw, ok := args["brightness_pct"]; ok && raw != nil {
+				v := toInt(raw, 100)
+				briPtr = &v
+			}
+			if raw, ok := args["kelvin"]; ok && raw != nil {
+				v := toInt(raw, 2800)
+				kelPtr = &v
+			}
+			if rawRGB, ok := args["rgb"].([]any); ok && len(rawRGB) == 3 {
+				rgb = []int{toInt(rawRGB[0], 255), toInt(rawRGB[1], 255), toInt(rawRGB[2], 255)}
+			}
+		} else {
+			return false, map[string]any{"ok": false, "error": "unknown_action", "action": act}
+		}
+		ok, det := s.room.ControlLights(cfg, eids, true, briPtr, kelPtr, rgb)
+		return ok, map[string]any{"ok": ok, "action": act, "detail": det}
+
+	case "warp_room_plugs":
+		act := strings.ToLower(strings.TrimSpace(getArgStr(args, "action")))
+		if act == "" || act == "status" {
+			return true, structToMap(s.room.GetRoomState(cfg))
+		}
+		eid := strings.TrimSpace(getArgStr(args, "entity_id"))
+		switch act {
+		case "on":
+			ok, det := s.room.ControlPlug(cfg, eid, true)
+			return ok, map[string]any{"ok": ok, "entity_id": eid, "state": "on", "detail": det}
+		case "off":
+			ok, det := s.room.ControlPlug(cfg, eid, false)
+			return ok, map[string]any{"ok": ok, "entity_id": eid, "state": "off", "detail": det}
+		case "blue_led":
+			val := toInt(args["value"], 0)
+			if eid == "" {
+				snap := s.room.GetRoomState(cfg)
+				var ids []string
+				for _, p := range snap.Plugs {
+					if p.BlueLedEntityID != "" {
+						ids = append(ids, p.BlueLedEntityID)
+					}
+				}
+				ok, det := s.room.SetPlugBlueLeds(cfg, ids, val)
+				return ok, map[string]any{"ok": ok, "value": val, "detail": det}
+			}
+			ok, det := s.room.SetPlugBlueLeds(cfg, []string{eid}, val)
+			return ok, map[string]any{"ok": ok, "entity_id": eid, "value": val, "detail": det}
+		default:
+			return false, map[string]any{"ok": false, "error": "unknown_action", "action": act}
+		}
+
+	case "warp_room_scene":
+		act := strings.ToLower(strings.TrimSpace(getArgStr(args, "action")))
+		scName := strings.TrimSpace(getArgStr(args, "scene"))
+		if (act == "" && scName == "") || act == "list" {
+			return true, map[string]any{"ok": true, "scenes": wholeRoomScenes}
+		}
+		dryRun := getArgBool(args, "dry_run", false)
+		return ApplyWholeRoomScene(cfg, scName, dryRun, s.disp, s.aud, s.room)
+
+	case "warp_scene_apply":
+		scName := strings.TrimSpace(getArgStr(args, "scene"))
+		if scName == "" {
+			return false, map[string]any{"ok": false, "error": "missing_scene", "available": []string{"focus", "cinema", "sleep"}}
+		}
+		dryRun := getArgBool(args, "dry_run", false)
+		return ApplyWholeRoomScene(cfg, scName, dryRun, s.disp, s.aud, s.room)
 
 	default:
 		return false, map[string]any{"ok": false, "error": "unknown_tool", "tool": name}
@@ -1642,8 +1968,9 @@ func (s *MCPServer) buildAgentManifest(cfg warpPeerConfig) map[string]any {
 	return map[string]any{
 		"schema_version": "1.0",
 		"name":           mcpServerName,
-		"title":          "WarpKM — Ultra-Low-Latency 3-Node KVM",
+		"title":          "WARP — Unified Inputs, Displays, Sound & Room Control",
 		"version":        mcpServerVersion,
+		"pillars":        []string{"inputs", "displays", "sound", "room"},
 		"mcp":            map[string]any{"transport": "streamable-http", "url": fmt.Sprintf("http://127.0.0.1:%d/mcp", s.port), "protocol_versions": protos},
 		"rest": map[string]any{
 			"base_url":   fmt.Sprintf("http://127.0.0.1:%d/api/v1", s.port),
@@ -1663,7 +1990,7 @@ func (s *MCPServer) buildAgentManifest(cfg warpPeerConfig) map[string]any {
 func (s *MCPServer) buildOpenAPISchema() map[string]any {
 	return map[string]any{
 		"openapi": "3.1.0",
-		"info":    map[string]any{"title": "WarpKM Local Agent & MCP API", "version": mcpServerVersion},
+		"info":    map[string]any{"title": "WARP Unified Local Agent & MCP API", "version": mcpServerVersion},
 		"servers": []map[string]any{{"url": fmt.Sprintf("http://127.0.0.1:%d", s.port)}},
 		"paths": map[string]any{
 			"/mcp":                    map[string]any{"post": map[string]any{"summary": "Streamable HTTP MCP JSON-RPC 2.0"}, "get": map[string]any{"summary": "MCP info"}},
@@ -1681,6 +2008,15 @@ func (s *MCPServer) buildOpenAPISchema() map[string]any {
 			"/api/v1/preferences":     map[string]any{"post": map[string]any{"summary": "Get/set preferences & guardrails"}},
 			"/api/v1/probe":           map[string]any{"post": map[string]any{"summary": "Probe multi-transport UDP RTT"}},
 			"/api/v1/input":           map[string]any{"post": map[string]any{"summary": "Opt-in synthetic input injection"}},
+			"/api/v1/display/status":  map[string]any{"get": map[string]any{"summary": "Linux display & headless Wayland status"}},
+			"/api/v1/display/nits":    map[string]any{"post": map[string]any{"summary": "Set target display luminance (nits or preset)"}},
+			"/api/v1/display/off":     map[string]any{"post": map[string]any{"summary": "Displays off (keep-awake) or wake"}},
+			"/api/v1/audio/status":    map[string]any{"get": map[string]any{"summary": "Sonos Beam UPnP & PipeWire sink status"}},
+			"/api/v1/audio/volume":    map[string]any{"post": map[string]any{"summary": "Set Sonos Beam volume/mute (capped by agent_max_volume)"}},
+			"/api/v1/audio/mode":      map[string]any{"post": map[string]any{"summary": "Set Night Sound, Speech, EQ, Optical SPDIF, or PipeWire sink"}},
+			"/api/v1/room/lights":     map[string]any{"get": map[string]any{"summary": "Room lights & plugs snapshot"}, "post": map[string]any{"summary": "Control Home Assistant room lights"}},
+			"/api/v1/room/plugs":      map[string]any{"get": map[string]any{"summary": "Smart plugs & wattage telemetry"}, "post": map[string]any{"summary": "Toggle smart plugs (safety-lock enforced)"}},
+			"/api/v1/scene":           map[string]any{"get": map[string]any{"summary": "List whole-room scenes"}, "post": map[string]any{"summary": "Apply atomic whole-room scene (Focus/Cinema/Sleep)"}},
 			"/api/v1/tool/{name}":     map[string]any{"post": map[string]any{"summary": "Invoke any MCP tool"}},
 		},
 	}
@@ -1718,6 +2054,16 @@ func mcpToolsSpec() []map[string]any {
 		mcpToolDef("warp_probe_routes", "Probe Live Multi-Transport UDP Latency", "Send real WKM1 MsgPing UDP probes across USB4, LAN, and Tailscale routes.", map[string]any{"peer": map[string]any{"type": "string"}, "samples": map[string]any{"type": "integer"}, "timeout_ms": map[string]any{"type": "integer"}}, nil, true, false, true),
 		mcpToolDef("warp_send_input", "Inject Synthetic Input via WKM1 (Opt-In)", "Strictly gated by agent_allow_input_injection=true (default false) AND confirm=true.", map[string]any{"target": map[string]any{"type": "string"}, "action": map[string]any{"type": "string", "enum": []string{"key_chord", "type_text", "mouse_move", "mouse_click", "mouse_wheel", "release_all"}}, "keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "text": map[string]any{"type": "string"}, "dx": map[string]any{"type": "integer"}, "dy": map[string]any{"type": "integer"}, "button": map[string]any{"type": "string"}, "confirm": map[string]any{"type": "boolean"}}, []string{"target", "action", "confirm"}, false, true, false),
 		mcpToolDef("warp_diagnostics", "Run KVM Health & Permissions Diagnostics", "Check UDP socket, UHID/platform readiness, network interfaces, and config validity.", map[string]any{"include_network_interfaces": map[string]any{"type": "boolean"}}, nil, true, false, true),
+		mcpToolDef("warp_display_status", "Get Unified Display & Headless Wayland Status", "Inspect local monitors, target nits, keep-awake guard, and headless Wayland/vkms/Sunshine/NanoKVM EDID state.", map[string]any{}, nil, true, false, true),
+		mcpToolDef("warp_display_set_nits", "Set Calibrated Display Luminance", "Set display target luminance in nits (clamped by agent_min_nits..agent_max_nits) or apply a named preset (darkroom/night/dim/desk/match/bright/max).", map[string]any{"nits": map[string]any{"type": "number"}, "preset": map[string]any{"type": "string"}}, nil, false, false, true),
+		mcpToolDef("warp_displays_off", "Turn Displays Off (Keep-Awake) or Wake", "Put displays to sleep via DPMS/Wayland while keeping the host awake via systemd-inhibit, or wake displays back up.", map[string]any{"action": map[string]any{"type": "string", "enum": []string{"off", "wake"}}, "keep_awake": map[string]any{"type": "boolean"}, "dry_run": map[string]any{"type": "boolean"}}, nil, false, false, true),
+		mcpToolDef("warp_audio_status", "Get Sonos Beam & PipeWire Audio Status", "Read live Sonos Beam UPnP :1400 volume, mute, Night Sound, Speech Enhancement, optical SPDIF state, PipeWire virtual sink, and BLNK UDP :18422 counters.", map[string]any{"ensure_pipewire_sink": map[string]any{"type": "boolean"}}, nil, true, false, true),
+		mcpToolDef("warp_audio_volume", "Set Sonos Beam Volume or Mute", "Set Sonos Beam Master volume (clamped by agent_max_volume) and/or mute state via local UPnP/SOAP :1400.", map[string]any{"volume": map[string]any{"type": "integer"}, "muted": map[string]any{"type": "boolean"}}, nil, false, false, true),
+		mcpToolDef("warp_audio_mode", "Configure Sonos Beam EQ, Modes, Optical SPDIF or PipeWire Sink", "Control Night Sound, Speech Enhancement, Loudness, Bass/Treble/Height, EQ presets (flat/cinema/night/music/voice), Optical SPDIF input, TTS/chime URI, or ensure PipeWire sink.", map[string]any{"night_mode": map[string]any{"type": "boolean"}, "speech_enhancement": map[string]any{"type": "boolean"}, "loudness": map[string]any{"type": "boolean"}, "bass": map[string]any{"type": "integer"}, "treble": map[string]any{"type": "integer"}, "height": map[string]any{"type": "integer"}, "eq_preset": map[string]any{"type": "string"}, "optical_spdif": map[string]any{"type": "boolean"}, "play_uri": map[string]any{"type": "string"}, "ensure_pipewire_sink": map[string]any{"type": "boolean"}}, nil, false, false, true),
+		mcpToolDef("warp_room_lights", "Inspect or Control Room Smart Lights", "Query room lights or turn bulbs on/off, adjust brightness/Kelvin/RGB, or apply lighting presets (night/dim/cozy/bright/daylight/ember) via Home Assistant.", map[string]any{"action": map[string]any{"type": "string", "enum": []string{"status", "on", "off", "preset"}}, "entity_id": map[string]any{"type": "string"}, "entity_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "preset": map[string]any{"type": "string"}, "brightness_pct": map[string]any{"type": "integer"}, "kelvin": map[string]any{"type": "integer"}, "rgb": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}}, nil, false, false, true),
+		mcpToolDef("warp_room_plugs", "Inspect or Toggle Room Smart Plugs (Safety-Locked)", "Query smart plugs + wattage telemetry, toggle plugs (strictly refusing power-off on safety-locked plugs), or dim blue status LEDs.", map[string]any{"action": map[string]any{"type": "string", "enum": []string{"status", "on", "off", "blue_led"}}, "entity_id": map[string]any{"type": "string"}, "value": map[string]any{"type": "integer"}}, nil, false, true, true),
+		mcpToolDef("warp_room_scene", "List or Apply Whole-Room Scenes", "List available whole-room scenes (focus, cinema, sleep) or apply one across Displays, Sound, and Room Lights/Plugs.", map[string]any{"action": map[string]any{"type": "string", "enum": []string{"list", "apply"}}, "scene": map[string]any{"type": "string", "enum": []string{"focus", "cinema", "sleep"}}, "dry_run": map[string]any{"type": "boolean"}}, nil, false, false, true),
+		mcpToolDef("warp_scene_apply", "Apply Atomic Whole-Room Scene (Focus / Cinema / Sleep)", "Coordinate Displays, Sonos Beam Sound, and Room Lights & Plug LEDs in one atomic operation while preserving safety-locked plugs.", map[string]any{"scene": map[string]any{"type": "string", "enum": []string{"focus", "cinema", "sleep"}}, "dry_run": map[string]any{"type": "boolean"}}, []string{"scene"}, false, false, true),
 	}
 }
 
@@ -1863,6 +2209,18 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func structToMap(v any) map[string]any {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	return out
 }
 
 func goKeyNameToHID(raw string) (uint16, bool) {

@@ -7,6 +7,9 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using WarpKMWin.Services.Audio;
+using WarpKMWin.Services.Display;
+using WarpKMWin.Services.Room;
 using WarpKMWin.ViewModels;
 
 namespace WarpKMWin.Services;
@@ -19,9 +22,10 @@ namespace WarpKMWin.Services;
 /// </summary>
 public sealed class WarpKMAgentServer : IDisposable
 {
-    public const string ServerName = "warpkm";
-    public const string ServerVersion = "0.6.1";
+    public const string ServerName = "warp";
+    public const string ServerVersion = "1.0.0";
     public const int DefaultPort = 18433;
+    public const int DeskLuxCompatDefaultPort = 18432;
 
     private static readonly HashSet<string> SupportedProtocols = new(StringComparer.Ordinal)
     {
@@ -43,11 +47,14 @@ public sealed class WarpKMAgentServer : IDisposable
     private readonly string _sessionId = "warpkmwin-" + Guid.NewGuid().ToString("N")[..12];
     private readonly ConcurrentDictionary<long, (NetworkStream Stream, SemaphoreSlim WriteLock)> _sseClients = new();
     private TcpListener? _listener;
+    private TcpListener? _compatListener;
     private CancellationTokenSource? _cts;
     private long _sseSeq;
 
     public int Port { get; private set; }
+    public int CompatPort { get; private set; }
     public bool IsListening => _listener != null;
+    public bool IsCompatListening => _compatListener != null;
 
     public WarpKMAgentServer(WarpViewModel vm)
     {
@@ -95,12 +102,34 @@ public sealed class WarpKMAgentServer : IDisposable
             _listener.Start(16);
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
             SystemHelpers.Log($"[mcp] Embedded AI Agent & MCP server listening on http://{bindAddr}:{Port}/mcp");
-            _ = Task.Run(() => AcceptLoopAsync(_cts.Token));
+            _ = Task.Run(() => AcceptLoopAsync(_listener, _cts.Token));
         }
         catch (Exception ex)
         {
             SystemHelpers.Log($"[mcp] Failed to bind {bindAddr}:{Port}: {ex.Message}");
             _listener = null;
+        }
+
+        // Optional DeskLux :18432 compatibility listener
+        string? envCompat = Environment.GetEnvironmentVariable("WARP_DESKLUX_COMPAT")?.Trim();
+        bool wantCompat = cfg.EnableDeskLuxCompatListener || string.Equals(envCompat, "1", StringComparison.Ordinal) || string.Equals(envCompat, "true", StringComparison.OrdinalIgnoreCase);
+        int compatPort = cfg.DeskLuxCompatPort is >= 1024 and <= 65535 ? cfg.DeskLuxCompatPort : DeskLuxCompatDefaultPort;
+        if (wantCompat && compatPort != Port)
+        {
+            try
+            {
+                _compatListener = new TcpListener(bindAddr, compatPort);
+                _compatListener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                _compatListener.Start(8);
+                CompatPort = ((IPEndPoint)_compatListener.LocalEndpoint).Port;
+                SystemHelpers.Log($"[mcp] DeskLux compatibility listener active on http://{bindAddr}:{CompatPort}");
+                _ = Task.Run(() => AcceptLoopAsync(_compatListener, _cts.Token));
+            }
+            catch (Exception ex)
+            {
+                SystemHelpers.Log($"[mcp] DeskLux compat port {compatPort} unavailable (likely in use): {ex.Message}");
+                _compatListener = null;
+            }
         }
     }
 
@@ -108,7 +137,9 @@ public sealed class WarpKMAgentServer : IDisposable
     {
         try { _cts?.Cancel(); } catch { }
         try { _listener?.Stop(); } catch { }
+        try { _compatListener?.Stop(); } catch { }
         _listener = null;
+        _compatListener = null;
         foreach (var kv in _sseClients)
         {
             try { kv.Value.Stream.Close(); } catch { }
@@ -155,14 +186,14 @@ public sealed class WarpKMAgentServer : IDisposable
         }
     }
 
-    private async Task AcceptLoopAsync(CancellationToken ct)
+    private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested && _listener != null)
+        while (!ct.IsCancellationRequested)
         {
             TcpClient client;
             try
             {
-                client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
             }
             catch
             {
@@ -475,6 +506,31 @@ public sealed class WarpKMAgentServer : IDisposable
             if (routeKey == "api/v1/topology") return JsonResp(200, BuildTopologySnapshot());
             if (routeKey == "api/v1/config") return JsonResp(200, BuildSanitizedConfig(cfg));
             if (routeKey == "api/v1/diagnostics") return JsonResp(200, BuildDiagnosticsSnapshot(includeInterfaces: true));
+            if (routeKey == "api/v1/display/status")
+            {
+                var (_, dPayload) = await ExecuteToolAsync("warp_display_status", new JsonObject()).ConfigureAwait(false);
+                return JsonResp(200, dPayload);
+            }
+            if (routeKey == "api/v1/audio/status")
+            {
+                var (_, aPayload) = await ExecuteToolAsync("warp_audio_status", new JsonObject()).ConfigureAwait(false);
+                return JsonResp(200, aPayload);
+            }
+            if (routeKey is "api/v1/room/lights" or "api/v1/room/status")
+            {
+                var (_, rPayload) = await ExecuteToolAsync("warp_room_lights", new JsonObject { ["action"] = "status" }).ConfigureAwait(false);
+                return JsonResp(200, rPayload);
+            }
+            if (routeKey == "api/v1/room/plugs")
+            {
+                var (_, pPayload) = await ExecuteToolAsync("warp_room_plugs", new JsonObject { ["action"] = "status" }).ConfigureAwait(false);
+                return JsonResp(200, pPayload);
+            }
+            if (routeKey is "api/v1/scene" or "api/v1/scenes")
+            {
+                var (_, sPayload) = await ExecuteToolAsync("warp_room_scene", new JsonObject { ["action"] = "list" }).ConfigureAwait(false);
+                return JsonResp(200, sPayload);
+            }
         }
 
         if (method == "POST")
@@ -488,6 +544,13 @@ public sealed class WarpKMAgentServer : IDisposable
                 "api/v1/preferences" => "warp_preferences",
                 "api/v1/probe" => "warp_probe_routes",
                 "api/v1/input" => "warp_send_input",
+                "api/v1/display/nits" or "api/v1/brightness" => "warp_display_set_nits",
+                "api/v1/display/off" or "api/v1/displays/off" => "warp_displays_off",
+                "api/v1/audio/volume" => "warp_audio_volume",
+                "api/v1/audio/mode" => "warp_audio_mode",
+                "api/v1/room/lights" => "warp_room_lights",
+                "api/v1/room/plugs" => "warp_room_plugs",
+                "api/v1/room/scene" or "api/v1/scene" => "warp_scene_apply",
                 _ when routeKey.StartsWith("api/v1/tool/", StringComparison.Ordinal) => routeKey["api/v1/tool/".Length..],
                 _ => null
             };
@@ -559,13 +622,13 @@ public sealed class WarpKMAgentServer : IDisposable
                         ["serverInfo"] = new JsonObject
                         {
                             ["name"] = ServerName,
-                            ["title"] = "WarpKM Ultra-Low-Latency Multi-Peer KVM",
+                            ["title"] = "WARP — Unified Inputs, Displays, Sound & Room Control",
                             ["version"] = ServerVersion
                         },
                         ["instructions"] =
-                            "Controls WarpKM ultra-low-latency 26-byte UDP WKM1 KVM across desktop and Android UHID peers. " +
-                            "Call warp_status or warp_list_peers first to inspect active targets and routes. " +
-                            "Synthetic input injection via warp_send_input is strictly disabled by default and requires agent_allow_input_injection=true plus confirm=true."
+                            "Controls WARP across 4 isolated pillars: Inputs (26B WKM1 UDP KVM + WKC1 clipboard), Displays (calibrated nits + keep-awake power), " +
+                            "Sound (Sonos Beam UPnP :1400 + 4ms BLNK :18422 + AudioGuard), and Room (Home Assistant lights, safety-locked plugs, and atomic Focus/Cinema/Sleep scenes). " +
+                            "Synthetic input injection via warp_send_input requires agent_allow_input_injection=true plus confirm=true."
                     });
                 }
 
@@ -976,6 +1039,230 @@ public sealed class WarpKMAgentServer : IDisposable
             {
                 bool includeInterfaces = GetBool(args, "include_network_interfaces", true);
                 return (true, BuildDiagnosticsSnapshot(includeInterfaces));
+            }
+
+            // MARK: - Pillar 2: Displays (Worker 3 isolated queue)
+
+            case "warp_display_status":
+            {
+                bool queryPeer = GetBool(args, "query_peer", true);
+                var snap = await _vm.DisplayService.GetStatusAsync(queryPeer).ConfigureAwait(false);
+                return (true, new
+                {
+                    ok = true,
+                    local_host = snap.LocalHost,
+                    peer_host = snap.PeerHost,
+                    target_nits = snap.TargetNits,
+                    effective_max_nits = snap.EffectiveMaxNits,
+                    lock_to_swift_max = snap.LockToSwiftMax,
+                    sync_peer = snap.SyncPeer,
+                    keep_awake_guard_active = snap.KeepAwakeGuardActive,
+                    swift_owner = snap.SwiftOwner,
+                    desklux_compat_listening = IsCompatListening,
+                    local = snap.Local,
+                    mac = snap.Mac
+                });
+            }
+
+            case "warp_display_set_nits":
+            {
+                double minNits = Math.Clamp(cfg.AgentMinNits, 15.0, 500.0);
+                double maxNits = Math.Clamp(cfg.AgentMaxNits, minNits, 500.0);
+                string preset = GetString(args, "preset").Trim();
+                double reqNits;
+                if (!string.IsNullOrEmpty(preset))
+                {
+                    if (!_vm.DisplayService.Config.TryGetPreset(preset, out reqNits))
+                        return (false, new { ok = false, error = "unknown_preset", preset });
+                }
+                else if (args.ContainsKey("nits"))
+                {
+                    reqNits = GetDouble(args, "nits", _vm.DisplayService.Config.TargetNits);
+                }
+                else
+                {
+                    return (false, new { ok = false, error = "missing_nits_or_preset" });
+                }
+
+                double bounded = Math.Clamp(reqNits, minNits, maxNits);
+                bool includePeer = GetBool(args, "include_peer", true);
+                string onlyDisplay = GetString(args, "display").Trim();
+                var res = await _vm.DisplayService.SetTargetNitsAsync(
+                    bounded,
+                    includePeer: includePeer,
+                    onlyDisplay: string.IsNullOrEmpty(onlyDisplay) ? null : onlyDisplay).ConfigureAwait(false);
+                return (res.Ok, new
+                {
+                    ok = res.Ok,
+                    target_nits = res.TargetNits,
+                    swift = new { ok = res.SwiftOk, detail = res.SwiftDetail },
+                    legion = new { ok = res.LegionOk, wmi_percent = res.LegionWmi, detail = res.LegionDetail },
+                    mac = new { ok = res.MacOk, skipped = res.MacSkipped, latency_ms = res.MacLatencyMs, detail = res.MacDetail },
+                    total_ms = res.TotalMs
+                });
+            }
+
+            case "warp_displays_off":
+            {
+                string action = GetString(args, "action").Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(action)) action = "off";
+                string scope = GetString(args, "scope").Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(scope)) scope = "all";
+                bool keepAwake = GetBool(args, "keep_awake", true);
+                bool dryRun = GetBool(args, "dry_run", false);
+
+                if (action == "status")
+                {
+                    return (true, new
+                    {
+                        ok = true,
+                        action = "status",
+                        keep_awake_guard_active = _vm.DisplayService.LocalEngine.KeepAwakeGuardActive
+                    });
+                }
+                bool off = action != "wake";
+                var (ok, detail) = await _vm.DisplayService.SetDisplaysPowerAsync(off, scope, keepAwake, dryRun).ConfigureAwait(false);
+                return (ok, new { ok, action = off ? "off" : "wake", scope, keep_awake = keepAwake, dry_run = dryRun, detail });
+            }
+
+            // MARK: - Pillar 3: Sound (Worker 2 isolated UPnP/BLNK/AudioGuard)
+
+            case "warp_audio_status":
+            {
+                var snap = await _vm.AudioEngine.GetStatusAsync().ConfigureAwait(false);
+                return (true, new { ok = true, audio = snap, agent_max_volume = _vm.AudioEngine.AgentMaxVolume });
+            }
+
+            case "warp_audio_volume":
+            {
+                if (GetBool(args, "pin_mic", false))
+                {
+                    var (pinOk, mic) = WarpAudioEngine.PinNonBluetoothCaptureMic();
+                    return (pinOk, new { ok = pinOk, action = "pin_mic", mic });
+                }
+                if (args.ContainsKey("muted"))
+                {
+                    var (mOk, muted, mDet) = await _vm.AudioEngine.SetMuteAsync(GetBool(args, "muted", false)).ConfigureAwait(false);
+                    if (!args.ContainsKey("volume") && !args.ContainsKey("delta"))
+                        return (mOk, new { ok = mOk, muted, detail = mDet });
+                }
+                if (args.ContainsKey("volume") || args.ContainsKey("delta"))
+                {
+                    int targetVol;
+                    if (args.ContainsKey("delta"))
+                    {
+                        var cur = await _vm.AudioEngine.GetStatusAsync().ConfigureAwait(false);
+                        targetVol = cur.Volume + GetInt(args, "delta", 0);
+                    }
+                    else
+                    {
+                        targetVol = GetInt(args, "volume", 20);
+                    }
+                    var (vOk, actual, vDet) = await _vm.AudioEngine.SetVolumeAsync(targetVol, enforceAgentCap: true).ConfigureAwait(false);
+                    return (vOk, new { ok = vOk, volume = actual, agent_max_volume = _vm.AudioEngine.AgentMaxVolume, detail = vDet });
+                }
+                return (false, new { ok = false, error = "missing_volume_delta_muted_or_pin_mic" });
+            }
+
+            case "warp_audio_mode":
+            {
+                bool? night = args.ContainsKey("night_mode") ? GetBool(args, "night_mode", false) : null;
+                bool? speech = args.ContainsKey("speech_enhancement") ? GetBool(args, "speech_enhancement", false) : null;
+                bool? loudness = args.ContainsKey("loudness") ? GetBool(args, "loudness", true) : null;
+                int? bass = args.ContainsKey("bass") ? GetInt(args, "bass", 0) : null;
+                int? treble = args.ContainsKey("treble") ? GetInt(args, "treble", 0) : null;
+                int? height = args.ContainsKey("height") ? GetInt(args, "height", 0) : null;
+                string eqPreset = GetString(args, "eq_preset").Trim();
+                bool switchOptical = GetBool(args, "optical_spdif", false);
+                var (ok, detail) = await _vm.AudioEngine.SetModesAsync(night, speech, loudness, bass, treble, height, string.IsNullOrEmpty(eqPreset) ? null : eqPreset, switchOptical).ConfigureAwait(false);
+                return (ok, new { ok, detail });
+            }
+
+            // MARK: - Pillar 4: Room Lights, Safety-Locked Plugs & Atomic Whole-Room Scenes
+
+            case "warp_room_lights":
+            {
+                string action = GetString(args, "action").Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(action) || action == "status")
+                {
+                    var state = await _vm.RoomClient.GetRoomStateAsync().ConfigureAwait(false);
+                    return (state.Online || !string.IsNullOrEmpty(state.Error), new { ok = state.Online, elapsed_ms = state.ElapsedMs, lights = state.Lights, error = state.Error });
+                }
+
+                var entities = new List<string>();
+                if (args["entity_ids"] is JsonArray arr)
+                {
+                    foreach (var item in arr)
+                    {
+                        string s = item?.GetValue<string>()?.Trim() ?? "";
+                        if (!string.IsNullOrEmpty(s)) entities.Add(s);
+                    }
+                }
+                string singleId = GetString(args, "entity_id").Trim();
+                if (!string.IsNullOrEmpty(singleId)) entities.Add(singleId);
+
+                if (entities.Count == 0)
+                {
+                    var state = await _vm.RoomClient.GetRoomStateAsync().ConfigureAwait(false);
+                    entities.AddRange(state.Lights.Where(l => l.IsAvailable).Select(l => l.EntityId));
+                }
+
+                if (action == "off")
+                {
+                    var (ok, detail) = await _vm.RoomClient.SetLightsAsync(entities, turnOn: false).ConfigureAwait(false);
+                    return (ok, new { ok, action, detail });
+                }
+                if (action == "preset")
+                {
+                    var p = WarpLightPreset.Find(GetString(args, "preset"));
+                    if (p == null) return (false, new { ok = false, error = "unknown_light_preset" });
+                    var (ok, detail) = await _vm.RoomClient.SetLightsAsync(entities, turnOn: true, p.BrightnessPct, p.Kelvin, p.Rgb).ConfigureAwait(false);
+                    return (ok, new { ok, action, preset = p.Id, detail });
+                }
+                int? bri = args.ContainsKey("brightness_pct") ? GetInt(args, "brightness_pct", 100) : null;
+                int? kelvin = args.ContainsKey("kelvin") ? GetInt(args, "kelvin", 3000) : null;
+                int[]? rgb = null;
+                if (args["rgb"] is JsonArray rgbArr && rgbArr.Count == 3)
+                    rgb = new[] { rgbArr[0]!.GetValue<int>(), rgbArr[1]!.GetValue<int>(), rgbArr[2]!.GetValue<int>() };
+                var (onOk, onDet) = await _vm.RoomClient.SetLightsAsync(entities, turnOn: true, bri, kelvin, rgb).ConfigureAwait(false);
+                return (onOk, new { ok = onOk, action = "on", detail = onDet });
+            }
+
+            case "warp_room_plugs":
+            {
+                string action = GetString(args, "action").Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(action) || action == "status")
+                {
+                    var state = await _vm.RoomClient.GetRoomStateAsync().ConfigureAwait(false);
+                    return (state.Online || !string.IsNullOrEmpty(state.Error), new { ok = state.Online, elapsed_ms = state.ElapsedMs, plugs = state.Plugs, error = state.Error });
+                }
+                string entityId = GetString(args, "entity_id").Trim();
+                if (string.IsNullOrEmpty(entityId)) return (false, new { ok = false, error = "missing_entity_id" });
+                if (action is "lock" or "unlock")
+                {
+                    bool locked = action == "lock";
+                    _vm.RoomClient.SetPlugSafetyLock(entityId, locked);
+                    return (true, new { ok = true, entity_id = entityId, safety_locked = locked });
+                }
+                bool turnOn = action == "on";
+                if (action is not ("on" or "off"))
+                    return (false, new { ok = false, error = "unknown_action", action });
+                var (ok, detail) = await _vm.RoomClient.SetPlugPowerAsync(entityId, turnOn).ConfigureAwait(false);
+                return (ok, new { ok, entity_id = entityId, action, detail });
+            }
+
+            case "warp_room_scene":
+            case "warp_scene_apply":
+            {
+                string action = GetString(args, "action").Trim().ToLowerInvariant();
+                string sceneId = GetString(args, "scene").Trim().ToLowerInvariant();
+                if (action == "list" || (string.IsNullOrEmpty(sceneId) && string.IsNullOrEmpty(action)))
+                {
+                    return (true, new { ok = true, scenes = WarpSceneCoordinator.BuiltInScenes });
+                }
+                bool dryRun = GetBool(args, "dry_run", false);
+                var rep = await _vm.SceneCoordinator.ApplySceneAsync(sceneId, dryRun).ConfigureAwait(false);
+                return (rep.Ok, rep);
             }
 
             default:
@@ -1620,7 +1907,16 @@ public sealed class WarpKMAgentServer : IDisposable
             ["/api/v1/preferences"] = new { post = new { summary = "Get or update KVM preferences & safety guardrails (warp_preferences)" } },
             ["/api/v1/probe"] = new { post = new { summary = "Probe live WKM1 UDP RTT across USB4/LAN/Tailscale routes (warp_probe_routes)" } },
             ["/api/v1/input"] = new { post = new { summary = "Opt-in synthetic input injection (gated by agent_allow_input_injection + confirm:true)" } },
-            ["/api/v1/tool/{name}"] = new { post = new { summary = "Invoke any WarpKM MCP tool directly via REST" } }
+            ["/api/v1/display/status"] = new { get = new { summary = "Query local and peer display luminance status" } },
+            ["/api/v1/display/nits"] = new { post = new { summary = "Set calibrated display luminance in nits or preset" } },
+            ["/api/v1/display/off"] = new { post = new { summary = "Power displays off (with keep-awake) or wake displays" } },
+            ["/api/v1/audio/status"] = new { get = new { summary = "Query Sonos Beam UPnP :1400, BLNK :18422, and AudioGuard state" } },
+            ["/api/v1/audio/volume"] = new { post = new { summary = "Set Sonos Beam volume/mute or pin AudioGuard mic" } },
+            ["/api/v1/audio/mode"] = new { post = new { summary = "Configure Night Sound, Speech Enhancement, EQ, or Optical SPDIF" } },
+            ["/api/v1/room/lights"] = new { get = new { summary = "List smart lights" }, post = new { summary = "Control smart lights (on/off/brightness/Kelvin/RGB/presets)" } },
+            ["/api/v1/room/plugs"] = new { get = new { summary = "List smart plugs and power draw" }, post = new { summary = "Toggle or safety-lock smart plugs" } },
+            ["/api/v1/scene"] = new { get = new { summary = "List whole-room scenes" }, post = new { summary = "Apply atomic Focus/Cinema/Sleep whole-room scene" } },
+            ["/api/v1/tool/{name}"] = new { post = new { summary = "Invoke any WARP MCP tool directly via REST" } }
         }
     };
 
@@ -1749,7 +2045,87 @@ public sealed class WarpKMAgentServer : IDisposable
             }, new[] { "target", "action", "confirm" }, readOnly: false, destructive: true, idempotent: false),
 
         ToolDef("warp_diagnostics", "Run KVM Health & Permissions Diagnostics", "Check UDP :48890 socket bind, USB4 P2P interface, elevation/Accessibility/UHID readiness, portal overlaps, and config validity.",
-            new JsonObject { ["include_network_interfaces"] = new JsonObject { ["type"] = "boolean" } }, readOnly: true)
+            new JsonObject { ["include_network_interfaces"] = new JsonObject { ["type"] = "boolean" } }, readOnly: true),
+
+        ToolDef("warp_display_status", "Get Unified Display Luminance Status", "Query local HDR/DDC/WMI monitors, peer Mac Retina/Swift luminance, target nits, and keep-awake guard state.",
+            new JsonObject { ["query_peer"] = new JsonObject { ["type"] = "boolean" } }, readOnly: true),
+
+        ToolDef("warp_display_set_nits", "Set Calibrated Display Brightness (Nits)", "Set target luminance in calibrated nits (15–450) or apply a named lighting preset across local and synced peer displays.",
+            new JsonObject
+            {
+                ["nits"] = new JsonObject { ["type"] = "number" },
+                ["preset"] = new JsonObject { ["type"] = "string" },
+                ["display"] = new JsonObject { ["type"] = "string", ["enum"] = EnumArr("swift", "legion", "retina") },
+                ["include_peer"] = new JsonObject { ["type"] = "boolean" }
+            }),
+
+        ToolDef("warp_displays_off", "Control Display Power (Keep-Awake / Wake)", "Turn local, peer, or all displays off while keeping hosts awake, wake displays, or query keep-awake guard status.",
+            new JsonObject
+            {
+                ["action"] = new JsonObject { ["type"] = "string", ["enum"] = EnumArr("off", "wake", "status") },
+                ["scope"] = new JsonObject { ["type"] = "string", ["enum"] = EnumArr("all", "local", "peer") },
+                ["keep_awake"] = new JsonObject { ["type"] = "boolean" },
+                ["dry_run"] = new JsonObject { ["type"] = "boolean" }
+            }, idempotent: false),
+
+        ToolDef("warp_audio_status", "Get Sonos Beam & Desk Audio Status", "Query Sonos Beam UPnP :1400 volume, mute, Night Sound, Speech Enhancement, EQ, optical input, BLNK :18422 counters, and AudioGuard mic state.",
+            new JsonObject(), readOnly: true),
+
+        ToolDef("warp_audio_volume", "Control Sonos Beam Volume, Mute & AudioGuard", "Set volume (bounded by agent_max_volume), adjust by delta, mute/unmute, or pin capture mic to non-Bluetooth AudioGuard mic.",
+            new JsonObject
+            {
+                ["volume"] = new JsonObject { ["type"] = "integer" },
+                ["delta"] = new JsonObject { ["type"] = "integer" },
+                ["muted"] = new JsonObject { ["type"] = "boolean" },
+                ["pin_mic"] = new JsonObject { ["type"] = "boolean" }
+            }, idempotent: false),
+
+        ToolDef("warp_audio_mode", "Configure Sonos Beam EQ, Modes & Optical Input", "Toggle Night Sound, Speech Enhancement, Loudness, Bass/Treble/Height EQ, apply EQ preset (flat/cinema/night/music/voice), or switch to Optical SPDIF.",
+            new JsonObject
+            {
+                ["night_mode"] = new JsonObject { ["type"] = "boolean" },
+                ["speech_enhancement"] = new JsonObject { ["type"] = "boolean" },
+                ["loudness"] = new JsonObject { ["type"] = "boolean" },
+                ["bass"] = new JsonObject { ["type"] = "integer" },
+                ["treble"] = new JsonObject { ["type"] = "integer" },
+                ["height"] = new JsonObject { ["type"] = "integer" },
+                ["eq_preset"] = new JsonObject { ["type"] = "string", ["enum"] = EnumArr("flat", "cinema", "night", "music", "voice") },
+                ["optical_spdif"] = new JsonObject { ["type"] = "boolean" }
+            }),
+
+        ToolDef("warp_room_lights", "Inspect or Control Home Assistant Smart Lights", "Query room smart bulbs ('status') or control power, brightness %, color temperature Kelvin, RGB color, or presets ('night'/'dim'/'cozy'/'bright'/'daylight'/'ember').",
+            new JsonObject
+            {
+                ["action"] = new JsonObject { ["type"] = "string", ["enum"] = EnumArr("status", "on", "off", "preset") },
+                ["entity_id"] = new JsonObject { ["type"] = "string" },
+                ["entity_ids"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
+                ["brightness_pct"] = new JsonObject { ["type"] = "integer" },
+                ["kelvin"] = new JsonObject { ["type"] = "integer" },
+                ["rgb"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "integer" } },
+                ["preset"] = new JsonObject { ["type"] = "string", ["enum"] = EnumArr("night", "dim", "cozy", "bright", "daylight", "ember") }
+            }, idempotent: false),
+
+        ToolDef("warp_room_plugs", "Inspect, Toggle or Safety-Lock Smart Plugs", "Query power-monitoring smart plugs ('status'), toggle power ('on'/'off' — blocked if safety-locked), or set safety lock ('lock'/'unlock').",
+            new JsonObject
+            {
+                ["action"] = new JsonObject { ["type"] = "string", ["enum"] = EnumArr("status", "on", "off", "lock", "unlock") },
+                ["entity_id"] = new JsonObject { ["type"] = "string" }
+            }, idempotent: false),
+
+        ToolDef("warp_room_scene", "List or Trigger Whole-Room Scenes", "List built-in whole-room scenes ('focus', 'cinema', 'sleep') or apply one across Displays, Sound, and Room Lights & Plugs.",
+            new JsonObject
+            {
+                ["action"] = new JsonObject { ["type"] = "string", ["enum"] = EnumArr("list", "apply") },
+                ["scene"] = new JsonObject { ["type"] = "string", ["enum"] = EnumArr("focus", "cinema", "sleep") },
+                ["dry_run"] = new JsonObject { ["type"] = "boolean" }
+            }, idempotent: false),
+
+        ToolDef("warp_scene_apply", "Apply Atomic 1-Tap Whole-Room Scene", "Atomically apply Focus, Cinema, or Sleep across Displays, Sound, and Room Lights & Plugs concurrently while respecting smart-plug safety locks.",
+            new JsonObject
+            {
+                ["scene"] = new JsonObject { ["type"] = "string", ["enum"] = EnumArr("focus", "cinema", "sleep") },
+                ["dry_run"] = new JsonObject { ["type"] = "boolean" }
+            }, new[] { "scene" }, idempotent: false)
     };
 
     public static JsonArray BuildResourcesSpec() => new()

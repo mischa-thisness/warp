@@ -1,0 +1,15 @@
+[Unit]
+Description=WARP Desktop Fabric for Omarchy / Wayland Linux (Inputs + Displays + PipeWire Sonos Beam Audio + Room)
+After=graphical-session.target pipewire.service pipewire-pulse.service
+Wants=pipewire.service pipewire-pulse.service
+
+[Service]
+Type=simple
+Environment=WARPKM_CONFIG_PATH=%h/.config/warpkm/config.json
+ExecStart=/usr/local/bin/warpd -listen :48890 -clip-listen :48891 -role client -mcp-http 127.0.0.1:18433
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=4096
+
+[Install]
+WantedBy=default.target

@@ -91,8 +91,8 @@ func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
 
 	toolsResp := postRPC(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{}})
 	tools := toolsResp["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 10 {
-		t.Fatalf("tools count = %d, want 10", len(tools))
+	if len(tools) != 20 {
+		t.Fatalf("tools count = %d, want 20", len(tools))
 	}
 
 	resList := postRPC(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "resources/list", "params": map[string]any{}})

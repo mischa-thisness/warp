@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   go-peer:
-    name: Go Peer Tests & Cross-Compile
+    name: Go warpd Tests & Cross-Compile
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,15 +24,16 @@ jobs:
       - name: Run Go unit tests
         working-directory: peer
         run: go test -v -race ./...
-      - name: Cross-compile Linux, Windows & Android UHID targets
+      - name: Cross-compile Linux (x86_64/arm64), Windows & Android UHID targets
         working-directory: peer
         run: |
-          GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/warpkm-linux .
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/warpkm-win.exe .
+          GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/warpd-linux-amd64 .
+          GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/warpd-linux-arm64 .
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/warpd-win.exe .
           GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -tags android_uhid -o /tmp/warpkm-android .
 
   windows-wpf:
-    name: Windows .NET 8 WarpKMWin Build
+    name: Windows .NET 8 WARP (WarpKMWin) Build
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -44,7 +45,7 @@ jobs:
         run: dotnet build windows/WarpKMWin/WarpKMWin.csproj -c Release
 
   python-mcp-and-hygiene:
-    name: Python MCP Self-Test & Hygiene Audit
+    name: Python 4-Pillar MCP Self-Test & Hygiene Audit
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -52,25 +53,30 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - name: Syntax check & isolated MCP self-test
+      - name: Syntax check & isolated 4-pillar MCP self-test (both entrypoints)
         run: |
-          python3 -m py_compile mcp/warpkm_mcp.py
+          python3 -m py_compile mcp/warpkm_mcp.py mcp/warp_mcp.py mcp/warpkm_clipd.py
           python3 mcp/warpkm_mcp.py --self-test
-          python3 mcp/warpkm_mcp.py --print-config http > /dev/null
-          python3 mcp/warpkm_mcp.py --print-config vscode > /dev/null
-          python3 mcp/warpkm_mcp.py --print-config claude > /dev/null
+          python3 mcp/warp_mcp.py --self-test
+          python3 mcp/warp_mcp.py --print-config http > /dev/null
+          python3 mcp/warp_mcp.py --print-config vscode > /dev/null
+          python3 mcp/warp_mcp.py --print-config claude > /dev/null
       - name: Validate config/config.example.json
         run: python3 -c "import json; json.load(open('config/config.example.json', encoding='utf-8'))"
-      - name: Verify zero hardcoded personal paths, tailnets, or secrets
+      - name: Verify zero hardcoded personal paths, tailnets, secrets, or banned copy
         run: |
           python3 - <<'PY'
           import os, re, sys
-          pat = re.compile(r'(C:\\Users\\[A-Za-z0-9_.-]+|/Users/[A-Za-z0-9_.-]+|[a-z0-9-]+\.ts\.net|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})', re.I)
+          pat = re.compile(
+              r'(C:\\Users\\[A-Za-z0-9_.-]+|/Users/[A-Za-z0-9_.-]+|[a-z0-9-]+\.ts\.net|'
+              r'AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|\bSovereign\b|\bZero-Cloud\b|\bLocal-First\b)',
+              re.I,
+          )
           hits = []
           for dp, dn, fn in os.walk('.'):
               dn[:] = [d for d in dn if d not in ('.git', 'bin', 'obj', 'publish', 'dist', '__pycache__')]
               for f in fn:
-                  if f.endswith(('.png', '.ico', '.icns')) or f == 'ci.yml':
+                  if f.endswith(('.png', '.ico', '.icns', '.dex')) or f == 'ci.yml':
                       continue
                   p = os.path.join(dp, f)
                   with open(p, 'r', encoding='utf-8', errors='ignore') as fh:
@@ -78,7 +84,7 @@ jobs:
                           if pat.search(line):
                               hits.append(f'{p}:{i}: {line.strip()}')
           if hits:
-              print('PII / personal path leaks detected:\n' + '\n'.join(hits))
+              print('Hygiene / PII leaks detected:\n' + '\n'.join(hits))
               sys.exit(1)
           print('Hygiene check passed: 0 leaks.')
           PY

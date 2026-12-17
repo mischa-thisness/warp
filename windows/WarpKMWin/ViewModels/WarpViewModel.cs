@@ -8,8 +8,31 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
 using WarpKMWin.Services;
+using WarpKMWin.Services.Audio;
+using WarpKMWin.Services.Display;
+using WarpKMWin.Services.Room;
 
 namespace WarpKMWin.ViewModels;
+
+public sealed class RoomLightItemVm
+{
+    public string EntityId { get; init; } = "";
+    public string ShortName { get; init; } = "";
+    public bool IsOn { get; init; }
+    public int BrightnessPct { get; init; }
+    public string StateBadge => IsOn ? $"{BrightnessPct}%" : "Off";
+}
+
+public sealed class RoomPlugItemVm
+{
+    public string EntityId { get; init; } = "";
+    public string ShortName { get; init; } = "";
+    public bool IsOn { get; init; }
+    public bool SafetyLocked { get; init; }
+    public double PowerWatts { get; init; }
+    public string PowerBadge => SafetyLocked ? $"{PowerWatts:F1} W · LOCKED" : $"{PowerWatts:F1} W";
+    public string ToggleLabel => SafetyLocked && IsOn ? "Locked" : (IsOn ? "Turn Off" : "Turn On");
+}
 
 public sealed class CompareRowVm
 {
@@ -62,6 +85,10 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     public UdpEngine Udp { get; }
     public ClipboardSyncService ClipboardSyncEngine { get; }
     public Win32InputController Input { get; }
+    public WarpDisplayService DisplayService { get; }
+    public WarpAudioEngine AudioEngine { get; }
+    public WarpRoomClient RoomClient { get; }
+    public WarpSceneCoordinator SceneCoordinator { get; }
     public WarpKMAgentServer? AgentServer { get; private set; }
     private readonly WarpIpcServer _ipc;
     private readonly DispatcherTimer _hwTimer;
@@ -93,7 +120,35 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
 
     // UI navigation state
     private int _selectedTab;
+    private int _selectedInputSubTab;
     private RemoteTarget _selectedPlacementTarget = RemoteTarget.Mac;
+
+    // WARP Pillars 2, 3, 4 live view state (strictly updated asynchronously off Input thread)
+    private double _displayTargetNits = 240;
+    private bool _displaySyncPeer = true;
+    private bool _displayLockSwiftMax;
+    private string _displayStatusSummary = "Ready — click Refresh to query local & peer displays";
+    private string _displaySwiftSummary = "Not queried";
+    private string _displayLegionSummary = "Not queried";
+    private string _displayMacSummary = "Not queried";
+
+    private bool _audioOnline;
+    private int _audioVolume = 25;
+    private bool _audioMuted;
+    private bool _audioNightMode;
+    private bool _audioSpeechEnhancement;
+    private bool _audioLoudness = true;
+    private int _audioBass;
+    private int _audioTreble;
+    private string _audioStatusSummary = "Sonos Beam — click Refresh to poll UPnP :1400";
+    private string _audioGuardStatus = "AudioGuard ready";
+
+    private bool _roomOnline;
+    private string _roomStatusSummary = "Home Assistant — click Refresh to poll bulbs & plugs";
+    private string _lastSceneBanner = "1-tap atomic scenes: Focus · Cinema · Sleep";
+
+    public ObservableCollection<RoomLightItemVm> RoomLights { get; } = new();
+    public ObservableCollection<RoomPlugItemVm> RoomPlugs { get; } = new();
     private RemoteTarget _benchTarget = RemoteTarget.Mac;
     private bool _showEndpoints;
     private bool _showUsb4Help;
@@ -135,6 +190,18 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         ClipboardSyncEngine = new ClipboardSyncService(Udp);
         Input = new Win32InputController(Udp);
         Input.AttachClipboardSync(ClipboardSyncEngine);
+
+        // Worker 2 (Sound) & Worker 3 (Displays + Room + Atomic Scenes) — strictly isolated from Input
+        DisplayService = new WarpDisplayService();
+        _displayTargetNits = DisplayService.Config.TargetNits;
+        _displaySyncPeer = DisplayService.Config.SyncPeer;
+        _displayLockSwiftMax = DisplayService.Config.LockToSwiftMax;
+
+        AudioEngine = new WarpAudioEngine();
+        AudioEngine.ReloadConfig(_cfg);
+
+        RoomClient = new WarpRoomClient(_cfg);
+        SceneCoordinator = new WarpSceneCoordinator(DisplayService, AudioEngine, RoomClient);
 
         Udp.PathsUpdated += OnPathsUpdated;
         Udp.PixelPathsUpdated += OnPixelPathsUpdated;
@@ -946,11 +1013,285 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         {
             if (_selectedTab == value) return;
             _selectedTab = value;
-            if (_selectedTab != 1 && _inspectInputEnabled)
+            if ((_selectedTab != 0 || _selectedInputSubTab != 1) && _inspectInputEnabled)
+                InspectInputEnabled = false;
+            OnPropertyChanged();
+            LayoutNeedsUpdate?.Invoke();
+            if (_selectedTab == 1) _ = RefreshDisplaysAsync();
+            else if (_selectedTab == 2) _ = RefreshAudioAsync();
+            else if (_selectedTab == 3) _ = RefreshRoomAsync();
+        }
+    }
+
+    public int SelectedInputSubTab
+    {
+        get => _selectedInputSubTab;
+        set
+        {
+            if (_selectedInputSubTab == value) return;
+            _selectedInputSubTab = value;
+            if (_selectedInputSubTab != 1 && _inspectInputEnabled)
                 InspectInputEnabled = false;
             OnPropertyChanged();
             LayoutNeedsUpdate?.Invoke();
         }
+    }
+
+    // MARK: - Pillar 2 (Displays) Bindings & Async Actions
+
+    public double DisplayTargetNits
+    {
+        get => _displayTargetNits;
+        set
+        {
+            double clamped = Math.Round(Math.Clamp(value, 15.0, 500.0));
+            if (Math.Abs(_displayTargetNits - clamped) < 0.5) return;
+            _displayTargetNits = clamped;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayTargetNitsText));
+        }
+    }
+
+    public string DisplayTargetNitsText => $"{_displayTargetNits:F0} nits";
+
+    public bool DisplaySyncPeer
+    {
+        get => _displaySyncPeer;
+        set
+        {
+            if (_displaySyncPeer == value) return;
+            _displaySyncPeer = value;
+            DisplayService.Config.SyncPeer = value;
+            DisplayService.Config.Save();
+            OnPropertyChanged();
+        }
+    }
+
+    public bool DisplayLockSwiftMax
+    {
+        get => _displayLockSwiftMax;
+        set
+        {
+            if (_displayLockSwiftMax == value) return;
+            _displayLockSwiftMax = value;
+            DisplayService.Config.LockToSwiftMax = value;
+            DisplayService.Config.Save();
+            OnPropertyChanged();
+        }
+    }
+
+    public string DisplayStatusSummary { get => _displayStatusSummary; private set { if (_displayStatusSummary == value) return; _displayStatusSummary = value; OnPropertyChanged(); } }
+    public string DisplaySwiftSummary { get => _displaySwiftSummary; private set { if (_displaySwiftSummary == value) return; _displaySwiftSummary = value; OnPropertyChanged(); } }
+    public string DisplayLegionSummary { get => _displayLegionSummary; private set { if (_displayLegionSummary == value) return; _displayLegionSummary = value; OnPropertyChanged(); } }
+    public string DisplayMacSummary { get => _displayMacSummary; private set { if (_displayMacSummary == value) return; _displayMacSummary = value; OnPropertyChanged(); } }
+
+    public async Task RefreshDisplaysAsync()
+    {
+        try
+        {
+            var snap = await DisplayService.GetStatusAsync(queryPeer: _displaySyncPeer).ConfigureAwait(false);
+            await _dispatcher.InvokeAsync(() =>
+            {
+                _displayTargetNits = snap.TargetNits;
+                OnPropertyChanged(nameof(DisplayTargetNits));
+                OnPropertyChanged(nameof(DisplayTargetNitsText));
+                DisplaySwiftSummary = snap.Local.Swift != null
+                    ? $"{snap.Local.Swift.FriendlyName} · {snap.Local.Swift.ControlMode} · {snap.Local.Swift.EstimatedNits:F0} nits"
+                    : (snap.Mac.SwiftPresentOnMac ? $"On {snap.PeerHost} (BetterDisplay)" : "Not attached");
+                DisplayLegionSummary = snap.Local.Legion != null
+                    ? $"{snap.Local.Legion.FriendlyName} · WMI {snap.Local.Legion.WmiBrightness ?? 0}% · {snap.Local.Legion.EstimatedNits:F0} nits"
+                    : "Not detected";
+                DisplayMacSummary = snap.Mac.Online
+                    ? $"{snap.PeerHost} · Retina {(snap.Mac.RetinaNits.HasValue ? $"{snap.Mac.RetinaNits.Value:F0} nits" : "online")} ({snap.Mac.LatencyMs} ms)"
+                    : $"{snap.PeerHost} · {snap.Mac.Error ?? "offline"}";
+                DisplayStatusSummary = $"Target {snap.TargetNits:F0} nits · Swift owner: {snap.SwiftOwner}";
+            });
+        }
+        catch (Exception ex)
+        {
+            await _dispatcher.InvokeAsync(() => DisplayStatusSummary = $"Display poll error: {ex.Message}");
+        }
+    }
+
+    public async Task ApplyDisplayNitsAsync(double nits)
+    {
+        DisplayTargetNits = nits;
+        var res = await DisplayService.SetTargetNitsAsync(nits, includePeer: _displaySyncPeer).ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() =>
+        {
+            DisplayStatusSummary = $"Applied {res.TargetNits:F0} nits in {res.TotalMs} ms ({res.LegionDetail})";
+        });
+        await RefreshDisplaysAsync().ConfigureAwait(false);
+    }
+
+    public async Task SetDisplaysPowerAsync(bool off)
+    {
+        var (ok, detail) = await DisplayService.SetDisplaysPowerAsync(off: off, scope: "all", keepAwake: true).ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() =>
+        {
+            DisplayStatusSummary = ok ? detail : $"Power action failed: {detail}";
+        });
+    }
+
+    // MARK: - Pillar 3 (Sound) Bindings & Async Actions
+
+    public bool AudioOnline { get => _audioOnline; private set { if (_audioOnline == value) return; _audioOnline = value; OnPropertyChanged(); } }
+    public int AudioVolume { get => _audioVolume; set { int c = Math.Clamp(value, 0, 100); if (_audioVolume == c) return; _audioVolume = c; OnPropertyChanged(); OnPropertyChanged(nameof(AudioVolumeText)); } }
+    public string AudioVolumeText => _audioMuted ? $"{_audioVolume}% (Muted)" : $"{_audioVolume}%";
+    public bool AudioMuted { get => _audioMuted; private set { if (_audioMuted == value) return; _audioMuted = value; OnPropertyChanged(); OnPropertyChanged(nameof(AudioVolumeText)); OnPropertyChanged(nameof(AudioMuteButtonText)); } }
+    public string AudioMuteButtonText => _audioMuted ? "Unmute" : "Mute";
+    public bool AudioNightMode { get => _audioNightMode; private set { if (_audioNightMode == value) return; _audioNightMode = value; OnPropertyChanged(); } }
+    public bool AudioSpeechEnhancement { get => _audioSpeechEnhancement; private set { if (_audioSpeechEnhancement == value) return; _audioSpeechEnhancement = value; OnPropertyChanged(); } }
+    public bool AudioLoudness { get => _audioLoudness; private set { if (_audioLoudness == value) return; _audioLoudness = value; OnPropertyChanged(); } }
+    public int AudioBass { get => _audioBass; set { int c = Math.Clamp(value, -10, 10); if (_audioBass == c) return; _audioBass = c; OnPropertyChanged(); OnPropertyChanged(nameof(AudioBassText)); } }
+    public string AudioBassText => _audioBass >= 0 ? $"+{_audioBass}" : _audioBass.ToString();
+    public int AudioTreble { get => _audioTreble; set { int c = Math.Clamp(value, -10, 10); if (_audioTreble == c) return; _audioTreble = c; OnPropertyChanged(); OnPropertyChanged(nameof(AudioTrebleText)); } }
+    public string AudioTrebleText => _audioTreble >= 0 ? $"+{_audioTreble}" : _audioTreble.ToString();
+    public string AudioStatusSummary { get => _audioStatusSummary; private set { if (_audioStatusSummary == value) return; _audioStatusSummary = value; OnPropertyChanged(); } }
+    public string AudioGuardStatus { get => _audioGuardStatus; private set { if (_audioGuardStatus == value) return; _audioGuardStatus = value; OnPropertyChanged(); } }
+
+    public async Task RefreshAudioAsync()
+    {
+        var snap = await AudioEngine.GetStatusAsync().ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() =>
+        {
+            AudioOnline = snap.Online;
+            if (snap.Online)
+            {
+                AudioVolume = snap.Volume;
+                AudioMuted = snap.Muted;
+                AudioNightMode = snap.NightMode;
+                AudioSpeechEnhancement = snap.SpeechEnhancement;
+                AudioLoudness = snap.Loudness;
+                AudioBass = snap.Bass;
+                AudioTreble = snap.Treble;
+                AudioStatusSummary = $"{snap.RoomName} ({snap.SpeakerIp}) · {snap.AudioInLabel} · {snap.TransportState}";
+            }
+            else
+            {
+                AudioStatusSummary = string.IsNullOrWhiteSpace(snap.Error) ? "Sonos Beam offline" : snap.Error;
+            }
+            AudioGuardStatus = string.IsNullOrWhiteSpace(snap.DefaultMicName)
+                ? "AudioGuard: no capture mic detected"
+                : $"Mic: {snap.DefaultMicName} ({(snap.AudioGuardMicPinned ? "A2DP Safe" : "BT HFP Risk")})";
+        });
+    }
+
+    public async Task ApplyAudioVolumeAsync(int volume)
+    {
+        var (ok, actual, detail) = await AudioEngine.SetVolumeAsync(volume, enforceAgentCap: false).ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() =>
+        {
+            if (ok) AudioVolume = actual;
+            AudioStatusSummary = ok ? $"Sonos Beam {detail}" : $"Volume failed: {detail}";
+        });
+    }
+
+    public async Task ToggleAudioMuteAsync()
+    {
+        var (ok, muted, detail) = await AudioEngine.SetMuteAsync(!_audioMuted).ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() =>
+        {
+            if (ok) AudioMuted = muted;
+            AudioStatusSummary = ok ? $"Sonos Beam {detail}" : $"Mute failed: {detail}";
+        });
+    }
+
+    public async Task ApplyAudioModeAsync(bool? night = null, bool? speech = null, bool? loudness = null, int? bass = null, int? treble = null, string? preset = null, bool optical = false)
+    {
+        var (ok, detail) = await AudioEngine.SetModesAsync(night, speech, loudness, bass, treble, null, preset, optical).ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() => AudioStatusSummary = ok ? $"Sonos Beam: {detail}" : $"Audio update failed: {detail}");
+        if (ok) await RefreshAudioAsync().ConfigureAwait(false);
+    }
+
+    public void PinAudioGuardMic()
+    {
+        var (ok, mic) = WarpAudioEngine.PinNonBluetoothCaptureMic();
+        AudioGuardStatus = ok ? $"AudioGuard pinned: {mic} (A2DP Safe)" : "AudioGuard: no non-BT capture mic found";
+    }
+
+    // MARK: - Pillar 4 (Room Lights, Plugs & Atomic Scenes) Bindings & Async Actions
+
+    public bool RoomOnline { get => _roomOnline; private set { if (_roomOnline == value) return; _roomOnline = value; OnPropertyChanged(); } }
+    public string RoomStatusSummary { get => _roomStatusSummary; private set { if (_roomStatusSummary == value) return; _roomStatusSummary = value; OnPropertyChanged(); } }
+    public string LastSceneBanner { get => _lastSceneBanner; private set { if (_lastSceneBanner == value) return; _lastSceneBanner = value; OnPropertyChanged(); } }
+
+    public async Task RefreshRoomAsync()
+    {
+        var snap = await RoomClient.GetRoomStateAsync().ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() =>
+        {
+            RoomOnline = snap.Online;
+            RoomLights.Clear();
+            foreach (var l in snap.Lights)
+            {
+                RoomLights.Add(new RoomLightItemVm
+                {
+                    EntityId = l.EntityId,
+                    ShortName = l.ShortName,
+                    IsOn = l.IsOn,
+                    BrightnessPct = l.BrightnessPct
+                });
+            }
+            RoomPlugs.Clear();
+            foreach (var p in snap.Plugs)
+            {
+                RoomPlugs.Add(new RoomPlugItemVm
+                {
+                    EntityId = p.EntityId,
+                    ShortName = p.ShortName,
+                    IsOn = p.IsOn,
+                    SafetyLocked = p.SafetyLocked,
+                    PowerWatts = p.PowerWatts
+                });
+            }
+            RoomStatusSummary = snap.Online
+                ? $"{snap.Lights.Count} lights · {snap.Plugs.Count} plugs ({snap.ElapsedMs} ms)"
+                : (string.IsNullOrWhiteSpace(snap.Error) ? "Home Assistant offline" : snap.Error);
+        });
+    }
+
+    public async Task ApplyRoomLightPresetAsync(string presetId)
+    {
+        if (presetId.Equals("off", StringComparison.OrdinalIgnoreCase))
+        {
+            var ids = RoomLights.Select(l => l.EntityId).ToArray();
+            var (ok, detail) = await RoomClient.SetLightsAsync(ids, turnOn: false).ConfigureAwait(false);
+            await _dispatcher.InvokeAsync(() => RoomStatusSummary = ok ? detail : $"Lights off failed: {detail}");
+            await RefreshRoomAsync().ConfigureAwait(false);
+            return;
+        }
+        var p = WarpLightPreset.Find(presetId);
+        if (p == null) return;
+        var allIds = RoomLights.Select(l => l.EntityId).ToArray();
+        var (ok2, det2) = await RoomClient.SetLightsAsync(allIds, turnOn: true, p.BrightnessPct, p.Kelvin, p.Rgb).ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() => RoomStatusSummary = ok2 ? $"Preset {p.Label}: {det2}" : $"Preset failed: {det2}");
+        await RefreshRoomAsync().ConfigureAwait(false);
+    }
+
+    public async Task ToggleLightAsync(string entityId, bool currentlyOn)
+    {
+        var (ok, detail) = await RoomClient.SetLightsAsync(new[] { entityId }, turnOn: !currentlyOn).ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() => RoomStatusSummary = ok ? detail : detail);
+        await RefreshRoomAsync().ConfigureAwait(false);
+    }
+
+    public async Task TogglePlugAsync(string entityId, bool currentlyOn)
+    {
+        var (ok, detail) = await RoomClient.SetPlugPowerAsync(entityId, turnOn: !currentlyOn).ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() => RoomStatusSummary = detail);
+        if (ok) await RefreshRoomAsync().ConfigureAwait(false);
+    }
+
+    public async Task ApplyWholeRoomSceneAsync(string sceneId)
+    {
+        await _dispatcher.InvokeAsync(() => LastSceneBanner = $"Applying {sceneId.ToUpperInvariant()} scene…");
+        var report = await SceneCoordinator.ApplySceneAsync(sceneId, dryRun: false).ConfigureAwait(false);
+        await _dispatcher.InvokeAsync(() =>
+        {
+            LastSceneBanner = $"Scene {report.Scene.ToUpperInvariant()} ({report.TotalMs} ms): D={report.DisplayDetail} · A={report.AudioDetail} · R={report.RoomDetail}";
+        });
+        await RefreshRoomAsync().ConfigureAwait(false);
     }
 
     public bool ShowEndpoints
@@ -1909,5 +2250,8 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         Input.Dispose();
         ClipboardSyncEngine.Dispose();
         Udp.Dispose();
+        DisplayService.Dispose();
+        AudioEngine.Dispose();
+        RoomClient.Dispose();
     }
 }

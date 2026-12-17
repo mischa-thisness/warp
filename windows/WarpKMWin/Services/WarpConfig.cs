@@ -75,6 +75,37 @@ public sealed class WarpConfig
     [JsonPropertyName("agent_allow_input_injection")]
     public bool AgentAllowInputInjection { get; set; } = false;
 
+    // WARP Unified Pillars: Displays (:18432 compat), Sound (Sonos Beam + BLNK :18422), Room (Home Assistant)
+    [JsonPropertyName("desklux_compat_enabled")]
+    public bool EnableDeskLuxCompatListener { get; set; } = false;
+
+    [JsonPropertyName("desklux_compat_port")]
+    public int DeskLuxCompatPort { get; set; } = 18432;
+
+    [JsonPropertyName("agent_min_nits")]
+    public double AgentMinNits { get; set; } = 15.0;
+
+    [JsonPropertyName("agent_max_nits")]
+    public double AgentMaxNits { get; set; } = 450.0;
+
+    [JsonPropertyName("sonos_ip")]
+    public string SonosIp { get; set; } = "";
+
+    [JsonPropertyName("sonos_rincon")]
+    public string SonosRincon { get; set; } = "";
+
+    [JsonPropertyName("beam_link_peer_ip")]
+    public string BeamLinkPeerIp { get; set; } = "";
+
+    [JsonPropertyName("agent_max_volume")]
+    public int AgentMaxVolume { get; set; } = 50;
+
+    [JsonPropertyName("ha_url")]
+    public string HaUrl { get; set; } = "";
+
+    [JsonPropertyName("ha_token")]
+    public string HaToken { get; set; } = "";
+
     public static string XdgConfigDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "warpkm");
 

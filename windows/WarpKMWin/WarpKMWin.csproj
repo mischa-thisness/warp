@@ -11,7 +11,11 @@
     <AssemblyName>WarpKMWin</AssemblyName>
     <RootNamespace>WarpKMWin</RootNamespace>
     <ApplicationIcon Condition="Exists('Assets\warpkm.ico')">Assets\warpkm.ico</ApplicationIcon>
-    <Version>0.6.1</Version>
-    <Product>WarpKM — Ultra-Low-Latency Multi-Peer KVM</Product>
+    <Version>1.0.0</Version>
+    <Product>WARP — Unified Inputs, Displays, Sound &amp; Room Control</Product>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Management" Version="8.0.0" />
+  </ItemGroup>
 </Project>

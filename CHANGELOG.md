@@ -1,10 +1,31 @@
 # Changelog
 
-All notable changes to **WarpKM** are documented in this file.
+All notable changes to **WARP** (formerly **WarpKM**) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-16
+
+### Added — WARP Unified 4-Pillar Fabric (`Inputs · Displays · Sound · Room`)
+- **Strict 3-Worker Real-Time Isolation:** Unified Inputs (`WarpKM`), Displays (`DeskLux v1.3.1`), Sound (`Sonos Beam v1.5.3`), and Room Lights & Safety-Locked Plugs (`Home Assistant`) into one cross-platform app and MCP plane while keeping the zero-lock 1 kHz `WKM1` Input path, Audio worker, and Display/Room worker strictly decoupled.
+- **Windows 4-Tab Unified `WarpKMWin` (`windows/WarpKMWin/`):**
+  - Integrated calibrated Display engine (`Services/Display/`: `MeshTokenGuard.cs`, `DeskLuxConfig.cs`, `WindowsDisplayEngine.cs`, `PeerMacBridge.cs`, `WarpDisplayService.cs`) supporting CCD HDR SDR-White (`0xFFFFFFEE`), DDC/CI VCP `0x10`, WMI laptop OLED, native keep-awake display blanking, and optional `:18432` DeskLux compatibility listener.
+  - Integrated isolated Audio engine (`Services/Audio/WarpAudioEngine.cs`) with pure-stdlib Sonos UPnP/SOAP `:1400`, `4 ms` `BLNK` UDP `:18422` packetizer, and pure Win32 CoreAudio COM `AudioGuard` non-Bluetooth mic pinning.
+  - Integrated Room & Atomic Scene engines (`Services/Room/WarpRoomClient.cs`, `Services/WarpSceneCoordinator.cs`) for Home Assistant bulbs, energy-monitoring smart plugs with `locked_plugs` safety-lock enforcement, and 1-tap `Focus` / `Cinema` / `Sleep` scenes.
+  - Upgraded WPF flyout (`UI/WarpKMWindow.xaml`, `ViewModels/WarpViewModel.cs`) to 4 top-level pillar tabs (`Inputs`, `Displays`, `Sound`, `Room`) and expanded `WarpKMAgentServer.cs` to 20 MCP tools + REST v1 routes.
+- **macOS 4-Tab Unified `WarpKM.app` (`macos/Sources/WarpKM/`):**
+  - Added idiomatic Swift 5.9 isolated modules (`WarpDisplayEngine.swift`, `WarpAudioEngine.swift`, `WarpRoomClient.swift`, `WarpSceneCoordinator.swift`) on dedicated `DispatchQueue` / `Task.detached` executors completely decoupled from `CGEventTap`.
+  - Wired all 4 tabs into `MenuBarUI.swift`, `AppModel.swift`, and the 20-tool embedded POSIX-socket MCP/REST server (`WarpKMAgentServer.swift`).
+- **Linux Go `warpd` Daemon (`peer/`):**
+  - `display_fabric.go` + `display_linux.go`: `ddcutil`, `brightnessctl`, `/sys/class/backlight`, Wayland `wlr-randr`/`hyprctl`/`xset`, `systemd-inhibit` keep-awake, plus headless Wayland (`WLR_BACKENDS=headless` / `vkms` + Sunshine/QSV) and NanoKVM-Pro OOB HDMI EDID inspector.
+  - `audio_fabric.go` + `audio_linux.go`: PipeWire virtual sink (`Warp Sonos Beam`) manager, `4 ms` `BLNK` UDP `:18422` wire codec + `parec`/`pw-cat` PCM streamer, and pure-stdlib Sonos UPnP/SOAP `:1400` controller.
+  - `room_ha.go`: 24/7 Home Assistant Lights, Safety-Locked Plugs, and Whole-Room Scene Engine (`Focus` / `Cinema` / `Sleep`).
+  - Systemd service templates (`peer/systemd/warpd-zima.service`, `peer/systemd/warpd-omarchy.service`), 20-tool MCP/REST wiring in `peer/mcp_server.go`, and unit test suite (`peer/warp_fabric_test.go`).
+- **Unified Python MCP Server (`mcp/warp_mcp.py` + `mcp/warpkm_mcp.py` v1.0.0):**
+  - Expanded to 20 tools across all 4 pillars with live `:18433` proxying, direct standalone `WKM1` / Sonos UPnP / Home Assistant fallback, `mcp/warp_mcp.py` canonical alias, and isolated 33-check 4-pillar `--self-test`.
+- **Issue Form & CI Hardening:** Added `.github/ISSUE_TEMPLATE/session-goal.yml` and upgraded `.github/workflows/ci.yml` to verify `linux/arm64` cross-compilation, both `warpkm_mcp.py` and `warp_mcp.py` self-tests, and automated PII + copy hygiene checks.
 
 ## [0.6.1] - 2026-12-16
 

@@ -1,0 +1,50 @@
+name: Session Goal
+description: Track a multi-pillar WARP engineering goal with explicit isolation, platform scope, and verification gates
+title: "[goal]: "
+labels: ["goal"]
+body:
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective & Success Criteria
+      description: Concrete end state, measurable acceptance criteria, and any non-goals.
+      placeholder: "Example: Add calibrated DDC/CI polling throttle on Linux without touching Worker 1 WKM1 input timing."
+    validations:
+      required: true
+  - type: checkboxes
+    id: pillars
+    attributes:
+      label: Affected WARP Pillars
+      description: Select every pillar touched by this goal (remember 3-worker real-time isolation).
+      options:
+        - label: "Pillar 1 — Inputs (WKM1 UDP :48890 / WKC1 TCP :48891 / /dev/uhid)"
+        - label: "Pillar 2 — Displays (calibrated nits, keep-awake, headless Wayland / NanoKVM EDID)"
+        - label: "Pillar 3 — Sound (Sonos Beam UPnP :1400, 4ms BLNK :18422, PipeWire / AudioGuard)"
+        - label: "Pillar 4 — Room Lights, Safety-Locked Plugs & Whole-Room Scenes (Focus/Cinema/Sleep)"
+        - label: "Control Plane — Embedded MCP (:18433), REST v1, OpenAPI 3.1, SSE, or Python MCP"
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Target Platforms
+      options:
+        - label: "Windows 11 (.NET 8 WPF — WarpKMWin)"
+        - label: "macOS (Swift 5.9 — WarpKM.app)"
+        - label: "Omarchy / NullG Linux (x86_64 & aarch64 — warpd)"
+        - label: "Always-On Headless Linux Server (warpd-zima.service)"
+        - label: "Pixel / Android (/dev/uhid Go peer)"
+  - type: textarea
+    id: guardrails
+    attributes:
+      label: Real-Time Isolation, Safety & Zero-PII Guardrails
+      description: Note lock boundaries (Worker 1 Inputs vs Worker 2 Sound vs Worker 3 Displays/Room), safety locks (locked_plugs, agent_max_volume, agent_allow_input_injection), and secret redaction checks.
+  - type: textarea
+    id: verification
+    attributes:
+      label: Required Verification Commands
+      description: Exact build and test commands that must pass before closing this goal.
+      value: |
+        - `dotnet build windows/WarpKMWin/WarpKMWin.csproj -c Release`
+        - `cd peer && go test -v ./...`
+        - `python3 mcp/warpkm_mcp.py --self-test && python3 mcp/warp_mcp.py --self-test`
+    validations:
+      required: true

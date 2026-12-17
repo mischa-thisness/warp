@@ -1,21 +1,21 @@
 <!-- oled-neon:hero:start -->
 <p align="center">
-  <img src="docs/assets/hero-banner.png" alt="WarpKM — 26-BYTE UDP SOFTWARE KVM" width="100%" />
+  <img src="docs/assets/hero-banner.png" alt="WARP — Unified Inputs, Displays, Sound & Room Control" width="100%" />
 </p>
 <!-- oled-neon:hero:end -->
 
-# WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.6.1)
+# WARP — Unified Inputs, Displays, Sound & Room Control (v1.0.0)
 
-[![Release](https://img.shields.io/github/v/release/mischa-thisness/warpkm?style=flat-square)](https://github.com/mischa-thisness/warpkm/releases)
-[![CI](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml/badge.svg)](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/mischa-thisness/warp?style=flat-square)](https://github.com/mischa-thisness/warp/releases)
+[![CI](https://github.com/mischa-thisness/warp/actions/workflows/ci.yml/badge.svg)](https://github.com/mischa-thisness/warp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%2011%20%7C%20Linux%20%7C%20Android%20UHID-222222?style=flat-square)](#quick-start)
-[![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
-[![Protocol](https://img.shields.io/badge/Wire_Protocol-26B_Binary_UDP_WKM1-00F0FF?style=flat-square)](#highlights)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%2011%20%7C%20macOS%20%7C%20Omarchy%20Linux%20%7C%20Headless%20Server%20%7C%20Android-222222?style=flat-square)](#quick-start)
+[![MCP](https://img.shields.io/badge/MCP-20%20Tools%20%7C%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
+[![Protocols](https://img.shields.io/badge/Wire-WKM1%2026B%20%7C%20WKC1%20%7C%20BLNK%204ms%20%7C%20UPnP%20%7C%20HA-00F0FF?style=flat-square)](#four-isolated-pillars)
 
-Ultra-low-latency cross-platform keyboard, mouse & **real-time `WKC1` clipboard KVM** across **macOS (`WarpKM.app`)**, **Windows 11 (`WarpKMWin`)**, **Linux**, and **Android (`/dev/uhid` Go peer)** using a custom **26-byte binary UDP wire protocol (`WKM1`, `UDP :48890`)**, reliable **`WKC1` TCP `:48891` text/image clipboard sync**, multi-transport auto-failover (**USB4/TB4 Direct** → **LAN** → **Tailscale**), physical millimeter-accurate desk edge portals, and a **native embedded MCP / REST v1 / OpenAPI 3.1 / SSE AI-agent server**.
+Unified, direct-transport desk and room fabric consolidating **Inputs** (`WarpKM`), **Displays** (`DeskLux`), **Sound** (`Sonos Beam`), and **Room Lights & Safety-Locked Smart Plugs** (`Home Assistant`) into a single native application and AI-agent control plane across **Windows 11 (`WarpKMWin`)**, **macOS (`WarpKM.app`)**, **Omarchy / NullG Linux (`x86_64` & `aarch64`)**, **always-on headless Linux server nodes (`warpd` + `warpd-zima.service`)**, and **Pixel / Android (`/dev/uhid`)**.
 
-[Highlights](#highlights) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Repository Layout](#repository-layout) · [Quick Start](#quick-start) · [Configuration](#configuration-configwarpkmconfigjson) · [Security Model](#security-model) · [Documentation](#documentation)
+[Four Isolated Pillars](#four-isolated-pillars) · [3-Worker Real-Time Architecture](#3-worker-real-time-isolation) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Repository Layout](#repository-layout) · [Quick Start](#quick-start) · [Configuration](#configuration-configwarpkmconfigjson) · [Security Model](#security-model) · [Documentation](#documentation)
 
 Licensed under the [MIT License](LICENSE).
 
@@ -25,42 +25,49 @@ Licensed under the [MIT License](LICENSE).
 ## Visual Showcase
 
 <p align="center">
-  <img src="docs/assets/showcase-desktop.png" alt="WarpKM Visual Showcase" width="100%" />
+  <img src="docs/assets/showcase-desktop.png" alt="WARP Visual Showcase" width="100%" />
 </p>
 <!-- oled-neon:showcase:end -->
 
 ---
 
-## Highlights
+## Four Isolated Pillars
 
-- **AI-Native / Full Embedded MCP Control (Zero Dependencies):**
-  - **Embedded Streamable HTTP MCP (`http://127.0.0.1:18433/mcp`):** Built directly into `WarpKM.app` (Swift), `WarpKMWin.exe` (C#), and `warpkm-peer` (Go `-mcp-http 127.0.0.1:18433`) — connect Claude Code, Cursor, Antigravity, Codex, VS Code, Windsurf, or OpenAI Agents with zero runtime installs.
-  - **Universal Stdio MCP:** Zero-dependency Python 3.9+ stdlib server (`mcp/warpkm_mcp.py`, macOS/Windows/Linux/Termux, with real standalone `WKM1` UDP probing, clipboard sync, and config management when the GUI app is closed), native zero-Python `WarpKMWin.exe --mcp` on Windows, and native `warpkm-peer -mcp-stdio` in Go.
-  - **10 Full Read & Write Tools + 4 Live Resources + 3 Prompts:** Inspect live status/RTT/packet telemetry, list and configure peers & edge portals, switch active targets, pause/resume/lock screen edges, sync UTF-8 clipboard across peers, probe live multi-transport UDP latency, run diagnostics, and emit opt-in synthetic `WKM1` input.
-  - **Local REST API v1 + OpenAPI 3.1 + Live SSE Events:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, and `/api/v1/events` real-time Server-Sent Events stream, plus repo-root [llms.txt](llms.txt) and portable [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md).
-  - **Zero-Hijack Safety Guardrails:** Loopback-only (`127.0.0.1:18433`) default, browser `Origin:` CSRF rejection (`403`), `Cache-Control: no-store`, optional constant-time Bearer token auth (`agent_remote_token`), master kill switch (`agent_mcp_enabled`), automatic secret redaction, and strict double-gated synthetic input injection (`agent_allow_input_injection: false` default + explicit `confirm: true`).
-- **26-Byte Binary UDP Wire Protocol (`WKM1`, `UDP :48890`) + Real-Time `WKC1` Clipboard Sync (`TCP :48891`):**
-  - Zero JSON on the input hot path, zero TCP head-of-line stalls, monotonic `uint32` sequence ordering, peer-restart detection, 3× redundant `ENTER`/`LEAVE` edge handoffs, DSCP EF (`0xB8`) QoS tagging for Wi-Fi WMM priority, and strict configured-peer source-IP allowlisting on `UDP :48890`.
-  - **Cross-OS `WKC1` Clipboard Sync (`TCP :48891`):** Native real-time text (up to `4 MiB` UTF-8) and PNG/TIFF image (up to `16 MiB`) sync across `WarpKM.app` (`ClipboardSyncService.swift`), `WarpKMWin` (`ClipboardSyncService.cs`), Android (`WarpKMClipBridge.java` + `warpkm_clip.dex`), Go (`peer/clip_sync.go`), and standalone Python stdlib (`mcp/warpkm_clipd.py`) — with USB4 → LAN → Tailscale failover, ACK verification, echo/loop prevention, strict peer-IP allowlist, and constant-time HMAC-SHA256 + `±60 s` timestamp replay defense.
-- **Multi-Transport Auto-Failover with Bidirectional Path Verification & Multi-Path `LEAVE`/`RELEASE_ALL` Fan-Out (`v0.6.1`):**
-  1. **USB4 / Thunderbolt 4 Direct** (`10.99.99.1 ↔ 10.99.99.2`, ~0.65 ms p50 RTT, 0.05 ms jitter at 1000 Hz)
-  2. **Local Network (Wi-Fi / Ethernet)** (e.g., `192.168.1.20 ↔ 192.168.1.21 ↔ 192.168.1.30`)
-  3. **Tailscale Mesh** (e.g., `100.64.0.20 ↔ 100.64.0.21 ↔ 100.64.0.30`)
-  - **Asymmetric Blackhole Immunity:** `Auto` transport selection tracks per-route bidirectional liveness (`LastBidiSeenUtc` / `lastBidiSeen`, updated strictly on `PONG` and `HELLO_ACK`, never on unsolicited one-way `HELLO` beacons), preventing one-way asymmetric routes (dual-homed firewall drops or VPN/Tailscale exit-node route hijacks on `bridge0`) from hijacking `active_transport` or falsely reporting `usb4.peer_reachable: true`.
-  - **Zero-Trap Cursor Return & Fast USB4 Route Recovery:** `LEAVE` retries (1 ms / 3 ms, carrying the same deduplicated `(sessionId, seq)`) and `RELEASE_ALL` fan out across all alive routes for the target peer so a dropped active route mid-session cannot trap the cursor, while the macOS USB4 LaunchDaemon guards `10.99.99.0/30 -> bridge0` every `30 s`.
-- **Simultaneous 3-Node Edge Portals & Android `/dev/uhid` Peer:**
-  - Millimeter-accurate physical desk edge placement across multi-monitor macOS, Windows 11, and Android (`/dev/uhid` `BUS_USB` virtual mouse + boot keyboard daemon) with automatic ADB daemon bootstrapping.
-- **Full Windows ↔ macOS Feature Parity:**
-  - Unified 4-tab dark flyout (`Control`, `Bindings`, `Latency`, `Tuning`), 5-pill transport bar, interactive drag-to-align desk canvas, and dual-target Latency & Jitter Lab.
-  - Global flyout toggle (`Ctrl + Opt + W` on macOS / `Ctrl + Alt + W` on Windows) and hardware panic release (`Ctrl + Opt + Cmd + Esc` / `Ctrl + Alt + Win + Esc`).
-  - Zero-allocation lock-free input hooks (`WH_MOUSE_LL`/`WH_KEYBOARD_LL` + Raw Input on Windows; dual `CGEventTap` + `CGWarp` spike shield on macOS), bidirectional media keys, smooth wheel scrolling, and UTF-8 boundary-safe clipboard sync.
-  - **Hardened Windows Flyout Lifecycle, UIPI Tray Auto-Recovery & Safe Redeploy (`v0.6.1`):** Intercepts `Alt+F4` / `WM_CLOSE` (`OnClosing`) to hide instead of permanently disposing the WPF flyout (with `EnsureWindow()` / `ShowFlyoutSafe()` automatic recreation), permits `TaskbarCreated` across UIPI via `ChangeWindowMessageFilterEx` so an elevated `WarpKMWin` tray icon automatically re-registers after `explorer.exe` restarts, and synchronizes elevated `-RestartTray` deployments cleanly in `windows/build.ps1` without disrupting a live elevated instance from non-elevated runs.
+1. **Inputs (26-Byte `WKM1` UDP `:48890` + `WKC1` TCP `:48891` Clipboard):**
+   - Zero-lock 1 kHz keyboard/mouse KVM with monotonic `uint32` sequence ordering, 3× redundant `ENTER`/`LEAVE` handoffs, DSCP EF (`0xB8`) QoS tagging, and configured-peer source-IP allowlisting.
+   - Multi-transport auto-failover (**USB4/TB4 Direct** `~0.65 ms` → **LAN** → **Tailscale**) with strict bidirectional liveness verification (`PONG` / `HELLO_ACK`) for asymmetric blackhole immunity and multi-path `LEAVE`/`RELEASE_ALL` fan-out.
+   - Authenticated cross-OS `WKC1` TCP `:48891` clipboard sync (text up to `4 MiB`, PNG/TIFF up to `16 MiB`, constant-time HMAC-SHA256 + `±60 s` replay window) across Windows, macOS, Linux, and Android (`/dev/uhid` + `warpkm_clip.dex`).
+2. **Displays (Calibrated Luminance + Keep-Awake Power):**
+   - Perceptual nits matching (`15–450 nits`) and presets (`Darkroom`, `Night`, `Dim`, `Desk`, `Match`, `Bright`, `Max`) across Windows CCD HDR SDR-White (`0xFFFFFFEE`) + DDC/CI VCP `0x10` + WMI laptop OLED (`WindowsDisplayEngine.cs`), macOS CoreDisplay/BetterDisplay (`WarpDisplayEngine.swift`), and Linux `ddcutil` / `brightnessctl` / `/sys/class/backlight` / Wayland `wlr-randr` / `hyprctl` (`peer/display_linux.go`).
+   - **Displays-Off Keep-Awake:** Blanks all monitors (`SC_MONITORPOWER` + `SetThreadExecutionState` on Windows, `pmset displaysleepnow` + `caffeinate` on macOS, DPMS + `systemd-inhibit` on Linux) without suspending background builds or AI agents.
+   - **Headless Wayland & OOB KVM Awareness (`peer/display_fabric.go`):** Detects `WLR_BACKENDS=headless`, `vkms`, `/dev/dri/renderD128` QSV, Sunshine streaming, and physical/NanoKVM-Pro HDMI EDIDs on headless Linux server nodes.
+   - **Backwards-Compatible `:18432` Listener:** Optional DeskLux compatibility port alongside unified `:18433`.
+3. **Sound (Sonos Beam UPnP `:1400` + `4 ms` `BLNK` UDP `:18422` + PipeWire + AudioGuard):**
+   - Pure-stdlib local UPnP/SOAP `:1400` control for Master volume (capped by `agent_max_volume`), mute, Night Sound, Speech Enhancement, Loudness, Bass/Treble/Height EQ presets (`flat`, `cinema`, `night`, `music`, `voice`), Optical SPDIF source switching, and TTS/chime URI playback.
+   - **4 ms `BLNK` UDP `:18422` PCM Link:** 16-byte binary header + 192-frame 48 kHz stereo PCM (`784 B` int16 / `1168 B` int24) across Windows, macOS, and Linux (`peer/audio_linux.go` creates the `Warp Sonos Beam` PipeWire virtual sink and streams 4 ms frames via `parec`/`pw-cat` directly to the Beam host).
+   - **Windows `AudioGuard`:** Pure Win32 CoreAudio COM hook pins the input microphone to a non-Bluetooth device so Bluetooth headphones stay on stereo A2DP rather than falling back to mono HFP.
+4. **Room Lights, Safety-Locked Smart Plugs & Atomic Whole-Room Scenes:**
+   - Direct Home Assistant REST integration for smart bulbs (on/off, brightness, Kelvin, RGB, `Night`/`Dim`/`Cozy`/`Bright`/`Daylight`/`Ember` presets) and energy-monitoring smart plugs (real-time wattage, daily kWh, blue status LED dimming).
+   - **Hardware Safety-Lock Guard (`locked_plugs`):** Strictly refuses power-off commands on protected plugs (e.g., workstation UPS, router, or hypervisor outlets) across Windows, macOS, Go daemon, and Python MCP.
+   - **Atomic 1-Tap Whole-Room Scenes (`Focus`, `Cinema`, `Sleep`):** Concurrently coordinates Displays + Sound + Room Lights & Plug LEDs in one action while guaranteeing safety-locked plugs are never switched off.
+
+---
+
+## 3-Worker Real-Time Isolation
+
+WARP enforces strict concurrency isolation so slow I2C or LAN operations can never introduce cursor jitter or audio underruns:
+
+| Worker | Pillar(s) | Concurrency Domain | Invariant |
+|---|---|---|---|
+| **Worker 1** | **Inputs** (`WKM1` / `WKC1`) | Zero-lock 1 kHz OS hooks (`WH_MOUSE_LL` / `CGEventTap` / `/dev/uhid`) | Never awaits Display DDC/CI, Audio UPnP, or Room HTTP |
+| **Worker 2** | **Sound** (`UPnP :1400` / `BLNK :18422`) | Dedicated audio queue (`SemaphoreSlim` / `dev.warp.audio` / PipeWire goroutine) | Never shares locks with Input hooks or Display I2C |
+| **Worker 3** | **Displays + Room + Scenes** | Serialized background queue (`dev.warp.display` / async `Task` / goroutines) | Fans out atomic `Focus`/`Cinema`/`Sleep` scenes without blocking UI or Input |
 
 ---
 
 ## AI Agent & MCP Integration
 
-Whenever `WarpKM.app`, `WarpKMWin.exe`, `warpkm-peer -mcp-http`, or `python3 mcp/warpkm_mcp.py --http` is running, your KVM mesh is immediately controllable by any AI agent over **Streamable HTTP MCP**, **stdio MCP**, or **REST + SSE**.
+Whenever `WarpKMWin.exe`, `WarpKM.app`, `warpd -mcp-http`, or `python3 mcp/warp_mcp.py --http` is running, all 4 pillars are controllable over **Streamable HTTP MCP (`http://127.0.0.1:18433/mcp`)**, **stdio MCP**, **REST API v1**, **OpenAPI 3.1**, and **real-time SSE**.
 
 ### 1-Step MCP Connection
 
@@ -69,17 +76,17 @@ Works with Antigravity, Cursor, Claude Code, Codex, Windsurf, and OpenAI Agents:
 ```json
 {
   "mcpServers": {
-    "warpkm": {
+    "warp": {
       "url": "http://127.0.0.1:18433/mcp"
     }
   }
 }
 ```
-For **VS Code** (`.vscode/mcp.json`), use:
+For **VS Code** (`.vscode/mcp.json`):
 ```json
 {
   "servers": {
-    "warpkm": {
+    "warp": {
       "type": "http",
       "url": "http://127.0.0.1:18433/mcp"
     }
@@ -87,72 +94,56 @@ For **VS Code** (`.vscode/mcp.json`), use:
 }
 ```
 
-**Option B — Stdio MCP (Claude Desktop / Offline Fallback / Zero-Python Windows / Headless Go Peer):**
-- **Cross-platform Python 3.9+ stdlib** (proxies live `:18433/mcp`, falls back to standalone `WKM1` UDP + config when GUI is closed):
+**Option B — Stdio MCP (Claude Desktop / Offline Fallback / Zero-Python Windows / Headless Go Daemon):**
+- **Cross-platform Python 3.9+ stdlib** (`mcp/warp_mcp.py` or compatibility alias `mcp/warpkm_mcp.py`; proxies `:18433/mcp` with direct `WKM1`/UPnP/HA standalone fallback):
   ```json
-  { "mcpServers": { "warpkm": { "command": "python3", "args": ["/path/to/warpkm/mcp/warpkm_mcp.py"] } } }
+  { "mcpServers": { "warp": { "command": "python3", "args": ["/path/to/warp/mcp/warp_mcp.py"] } } }
   ```
 - **Windows native (zero Python):**
   ```json
-  { "mcpServers": { "warpkm": { "command": "C:\\path\\to\\WarpKMWin.exe", "args": ["--mcp"] } } }
+  { "mcpServers": { "warp": { "command": "C:\\path\\to\\WarpKMWin.exe", "args": ["--mcp"] } } }
   ```
-- **Linux / Android Termux native Go peer:**
+- **Linux / Android Termux native Go daemon:**
   ```json
-  { "mcpServers": { "warpkm": { "command": "/usr/local/bin/warpkm-peer", "args": ["-mcp-stdio"] } } }
+  { "mcpServers": { "warp": { "command": "/usr/local/bin/warpd", "args": ["-mcp-stdio"] } } }
   ```
-- **CLI Config Generators:** Run `python3 mcp/warpkm_mcp.py --print-config [http|stdio|claude|cursor|antigravity|codex|vscode]`, `WarpKMWin.exe --mcp-config http`, `warpkm mcp-config http`, or `warpkm-peer -mcp-config http`.
 
-### MCP Tools, Resources & Prompts
+### 20 Unified MCP Tools Across 4 Pillars
 
-| Tool | Read-Only | Controls |
-|---|---|---|
-| `warp_status` | Yes | Active target node, local role, active transport route, live RTT ms, packet stats, paused/locked state, safety flags |
-| `warp_list_peers` | Yes | All configured peers, USB4/LAN/Tailscale routes, screen edges, portal geometry, reachability & RTT |
-| `warp_switch_target` | No | Switch active keyboard/mouse target to `local` or any configured peer by name/ID |
-| `warp_control` | No | `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer` |
-| `warp_clipboard` | No | `get`, `push_to_peer`, `sync_all` bidirectional UTF-8 clipboard transfer across mesh peers |
-| `warp_peers_config` | No | `upsert_peer`, `remove_peer`, `set_routes`, `set_edge_layout` in `~/.config/warpkm/config.json` |
-| `warp_preferences` | No | `get` (secrets redacted) or `set` role, transport, polling Hz, sensitivity, edge barrier ms, hotkeys, guardrails |
-| `warp_probe_routes` | Yes | Live `WKM1 MsgPing`/`MsgPong` UDP latency probe across USB4, LAN, and Tailscale routes with optimal route ranking |
-| `warp_send_input` | No *(Opt-In)* | Strictly gated by `agent_allow_input_injection: true` + `confirm: true` — emits synthetic `WKM1` key chords/text/mouse |
-| `warp_diagnostics` | Yes | Checks UDP `:48890` socket bind, USB4 interface, Accessibility/UIPI/UHID readiness, portal overlaps, config validity |
+| Pillar | Tools |
+|---|---|
+| **Inputs (10)** | `warp_status`, `warp_list_peers`, `warp_switch_target`, `warp_control`, `warp_clipboard`, `warp_peers_config`, `warp_preferences`, `warp_probe_routes`, `warp_send_input` *(double-gated opt-in)*, `warp_diagnostics` |
+| **Displays (3)** | `warp_display_status`, `warp_display_set_nits`, `warp_displays_off` |
+| **Sound (3)** | `warp_audio_status`, `warp_audio_volume`, `warp_audio_mode` |
+| **Room & Scenes (4)** | `warp_room_lights`, `warp_room_plugs` *(safety-lock enforced)*, `warp_room_scene`, `warp_scene_apply` |
 
-- **4 Live Resources (`resources/read`):** `warpkm://status`, `warpkm://peers`, `warpkm://topology`, `warpkm://config` *(secret tokens automatically redacted)*.
-- **3 Built-In Prompts (`prompts/get`):** `optimize-kvm-routing`, `configure-three-node-desk`, `diagnose-kvm-latency`.
-
-### What Your AI Agent Can Do (Example Prompts)
-
-- **Diagnose KVM latency & rank multi-transport routes (Read):** *"Probe live `WKM1` UDP latency across USB4, LAN, and Tailscale to every peer and check if my USB4 bridge or Accessibility/UIPI hooks have any issues."* → calls `warp_probe_routes(peer="all", samples=3)` and `warp_diagnostics`.
-- **Switch active target or lock screen edges (Write):** *"Lock my cursor to my current monitor while I play a fullscreen game"* or *"Switch keyboard and mouse focus to `studio-mac` and bootstrap the Android `/dev/uhid` peer."* → calls `warp_control(action="lock_to_current")`, `warp_switch_target`, or `warp_control(action="start_android_peer")`.
-- **Sync UTF-8 clipboard across all 3 nodes (Read + Write):** *"Push this command snippet from my clipboard to both my Mac and Android phone."* → calls `warp_clipboard(action="sync_all")`.
-- **Configure 3-node desk topology & edge portals (Write):** *"Add my new phone LAN/Tailscale routes and align its portal along the bottom-right edge of my primary display with a 120 ms edge barrier."* → calls `warp_peers_config` and `warp_preferences`.
-- **Zero-hijack synthetic input gate (Guardrail):** *"Type or send a hotkey to a remote peer."* → `warp_send_input` is blocked by default (`agent_allow_input_injection: false`) and requires BOTH explicit config opt-in AND `confirm: true` on every call.
+- **Resources (`resources/read`):** `warpkm://status`, `warpkm://peers`, `warpkm://topology`, `warpkm://config` *(secret tokens redacted)*, plus `warp://displays`, `warp://audio`, `warp://room`.
+- **Prompts (`prompts/get`):** `optimize-kvm-routing`, `configure-three-node-desk`, `diagnose-kvm-latency`.
 
 ### Local REST API v1, OpenAPI 3.1 & Real-Time SSE
 
-All capabilities are also exposed over HTTP on `http://127.0.0.1:18433` (configurable via `WARPKM_MCP_PORT`):
-- **Discovery & Live Stream (`GET`):** `/.well-known/agent.json`, `/openapi.json`, `/api/v1/status`, `/api/v1/peers`, `/api/v1/topology`, `/api/v1/config`, `/api/v1/diagnostics`, `/api/v1/events` (`text/event-stream` SSE).
-- **Control (`POST`):** `/api/v1/switch`, `/api/v1/control`, `/api/v1/clipboard`, `/api/v1/peers`, `/api/v1/preferences`, `/api/v1/probe`, `/api/v1/input`, `/api/v1/tool/<tool_name>`.
+Base URL: `http://127.0.0.1:18433` (override via `WARP_MCP_PORT` / `WARPKM_MCP_PORT`):
+- **Discovery & Live Stream (`GET`):** `/.well-known/agent.json`, `/openapi.json`, `/api/v1/status`, `/api/v1/peers`, `/api/v1/topology`, `/api/v1/config`, `/api/v1/diagnostics`, `/api/v1/display/status`, `/api/v1/audio/status`, `/api/v1/room/lights`, `/api/v1/room/plugs`, `/api/v1/scene`, `/api/v1/events` (`text/event-stream` SSE).
+- **Control (`POST`):** `/api/v1/switch`, `/api/v1/control`, `/api/v1/clipboard`, `/api/v1/peers`, `/api/v1/preferences`, `/api/v1/probe`, `/api/v1/input`, `/api/v1/display/nits`, `/api/v1/display/off`, `/api/v1/audio/volume`, `/api/v1/audio/mode`, `/api/v1/room/lights`, `/api/v1/room/plugs`, `/api/v1/room/scene`, `/api/v1/scene`, `/api/v1/tool/<tool_name>`.
 
 ```bash
-# Inspect unified KVM status
-curl -s http://127.0.0.1:18433/api/v1/status
-
-# Lock cursor to current monitor (block accidental edge crossings)
-curl -s -X POST http://127.0.0.1:18433/api/v1/control \
+# Apply atomic Sleep whole-room scene (displays off keep-awake + Sonos mute/night + lights off + plug LEDs blacked out)
+curl -s -X POST http://127.0.0.1:18433/api/v1/scene \
   -H "Content-Type: application/json" \
-  -d '{"action":"lock_to_current"}'
+  -d '{"scene":"sleep"}'
 
-# Probe live WKM1 UDP latency across USB4, LAN, and Tailscale routes
-curl -s -X POST http://127.0.0.1:18433/api/v1/probe \
+# Match all displays to 240 nits
+curl -s -X POST http://127.0.0.1:18433/api/v1/display/nits \
   -H "Content-Type: application/json" \
-  -d '{"peer":"all","samples":3}'
+  -d '{"nits":240}'
 
-# Subscribe to real-time KVM state events (SSE)
-curl -N http://127.0.0.1:18433/api/v1/events
+# Set Sonos Beam volume (capped by agent_max_volume)
+curl -s -X POST http://127.0.0.1:18433/api/v1/audio/volume \
+  -H "Content-Type: application/json" \
+  -d '{"volume":28,"muted":false}'
 ```
 
-See [mcp/README.md](mcp/README.md) for full client configs, Bearer token auth, and self-test instructions (`python3 mcp/warpkm_mcp.py --self-test`).
+See [mcp/README.md](mcp/README.md) for full tool schemas, client configs, Bearer token auth, and `--self-test` verification.
 
 ---
 
@@ -160,7 +151,7 @@ See [mcp/README.md](mcp/README.md) for full client configs, Bearer token auth, a
 ## Architecture & Signal Flow
 
 <p align="center">
-  <img src="docs/assets/architecture.png" alt="WarpKM Architecture & Signal Flow" width="100%" />
+  <img src="docs/assets/architecture.png" alt="WARP Architecture & Signal Flow" width="100%" />
 </p>
 <!-- oled-neon:arch:end -->
 
@@ -169,48 +160,55 @@ See [mcp/README.md](mcp/README.md) for full client configs, Bearer token auth, a
 ## Repository Layout
 
 ```text
-warpkm/
+warp/
+├── windows/
+│   ├── WarpKMWin/                  # Native .NET 8 WPF 4-Tab WARP app (Inputs · Displays · Sound · Room)
+│   │   ├── Services/Display/       # DeskLux v1.3.1 engine (CCD HDR, DDC/CI, WMI OLED, PeerMacBridge, MeshTokenGuard)
+│   │   ├── Services/Audio/         # Isolated Sonos Beam UPnP :1400 + 4ms BLNK :18422 + CoreAudio AudioGuard
+│   │   ├── Services/Room/          # Home Assistant Lights + Safety-Locked Smart Plugs REST client
+│   │   ├── Services/WarpSceneCoordinator.cs  # Atomic Focus / Cinema / Sleep whole-room scene engine
+│   │   └── Services/WarpKMAgentServer.cs     # Embedded :18433 MCP/REST/SSE + optional :18432 DeskLux compat
+│   ├── scripts/                    # warpkm-usb4-autoip.ps1 (USB4/TB4 P2P auto-IP)
+│   └── build.ps1                   # Elevation-aware publish & scheduled-task sync
 ├── macos/
 │   ├── Sources/
-│   │   ├── WarpKM/           # Native SwiftUI/AppKit macOS menu bar app + embedded MCP (:18433)
-│   │   └── WarpKMCLI/        # Local Unix socket CLI (~/.local/bin/warpkm)
-│   ├── Info.plist            # Bundle ID: dev.warpkm.app
-│   ├── build.sh              # Builds Go peers (Android UHID / Linux / Win) + WarpKM.app + CLI
-│   ├── scripts/              # warpkm-usb4-autoip.sh (macOS TB4/USB4 bridge enable + route guard)
-│   ├── launchdaemons/        # dev.warpkm.usb4-autoip.plist LaunchDaemon template
-│   └── launchagents/         # dev.warpkm.app.plist LaunchAgent template
-├── windows/
-│   ├── WarpKMWin/            # Native .NET 8 WPF Fluent 2 KVM host/client + embedded MCP (:18433) & --mcp stdio
-│   ├── scripts/              # warpkm-usb4-autoip.ps1 (configurable USB4/TB4 P2P auto-IP)
-│   └── build.ps1             # Elevation-aware publish, scheduled-task sync & safe \WarpKM-Peer tray restart
-├── peer/                     # Zero-dependency Go peer agent (Android UHID / Linux / headless Windows)
-│   ├── android_clip/         # Android WarpKMClipBridge.java + DEX clipboard observer
-│   ├── android_uhid.go       # Android /dev/uhid virtual HID keyboard+mouse daemon
-│   ├── clip_sync.go          # WKC1 reliable TCP :48891 clipboard engine (HMAC + ±60s replay guard)
-│   ├── clip_sync_test.go     # WKC1 wire, auth & replay unit tests
-│   ├── main.go               # Multi-host UDP peer loop (strict source-IP allowlist) & MCP flags
-│   ├── mcp_server.go         # Embedded Go Streamable HTTP + stdio MCP, REST v1, OpenAPI 3.1, SSE
-│   ├── mcp_server_test.go    # Go MCP/guardrail/UDP probe unit tests
-│   ├── protocol.go           # 26-byte WKM1 binary codec
-│   ├── protocol_test.go      # Wire protocol unit tests
-│   ├── win32_windows.go      # Headless Win32 peer fallback
-│   ├── stub_other.go         # Linux/other platform hooks
-│   └── go.mod
+│   │   ├── WarpKM/                 # Native SwiftUI/AppKit 4-Tab WARP app (Inputs, WarpDisplayEngine, WarpAudioEngine, WarpRoomClient, WarpSceneCoordinator)
+│   │   └── WarpKMCLI/              # Local Unix socket CLI (~/.local/bin/warpkm)
+│   ├── Info.plist                  # Bundle ID: dev.warpkm.app (v1.0.0)
+│   ├── build.sh                    # Builds Go daemons + WarpKM.app + CLI
+│   ├── scripts/                    # warpkm-usb4-autoip.sh (TB4 bridge + 30s route guard)
+│   ├── launchdaemons/              # dev.warpkm.usb4-autoip.plist
+│   └── launchagents/               # dev.warpkm.app.plist
+├── peer/                           # Zero-dependency Go 1.24+ warpd daemon (Omarchy x86_64/aarch64, headless Linux, Android UHID)
+│   ├── display_fabric.go           # Multi-monitor nits/presets + headless Wayland/vkms/Sunshine/NanoKVM EDID inspector
+│   ├── display_linux.go            # Linux ddcutil, brightnessctl, sysfs, wlr-randr, hyprctl, xset, systemd-inhibit
+│   ├── audio_fabric.go             # 4ms BLNK UDP :18422 codec + pure-stdlib Sonos UPnP/SOAP :1400 controller
+│   ├── audio_linux.go              # PipeWire "Warp Sonos Beam" virtual sink & 4ms parec/pw-cat BLNK streamer
+│   ├── room_ha.go                  # 24/7 Home Assistant Lights, Safety-Locked Plugs & Whole-Room Scene Engine
+│   ├── mcp_server.go               # Embedded 20-tool Streamable HTTP/stdio MCP, REST v1, OpenAPI 3.1, SSE
+│   ├── clip_sync.go                # WKC1 TCP :48891 clipboard engine (HMAC-SHA256 + ±60s replay guard)
+│   ├── protocol.go                 # 26-byte WKM1 UDP :48890 binary codec
+│   ├── android_uhid.go             # Android /dev/uhid virtual HID keyboard + mouse daemon
+│   ├── systemd/                    # warpd-zima.service (24/7 headless server) & warpd-omarchy.service (user desktop)
+│   └── warp_fabric_test.go         # Unit tests for BLNK framing, Sonos UPnP SOAP, HA safety-lock & scenes, MCP dispatch
 ├── mcp/
-│   ├── warpkm_mcp.py         # Universal zero-dependency Python 3.9+ stdio & --http MCP server
-│   ├── warpkm_clipd.py       # Standalone zero-dep Python WKC1 TCP :48891 clipboard sync daemon
-│   └── README.md             # Client setup, tool schemas, REST/SSE & guardrails
+│   ├── warp_mcp.py                 # Canonical zero-dependency Python 3.9+ stdio & --http MCP entrypoint
+│   ├── warpkm_mcp.py               # Full 20-tool 4-pillar Python MCP implementation (compatible alias)
+│   ├── warpkm_clipd.py             # Standalone WKC1 TCP :48891 clipboard sync daemon
+│   └── README.md                   # Client setup, 20 tool schemas, REST/SSE & guardrails
 ├── skills/
-│   └── warpkm/SKILL.md       # Portable cross-agent skill definition
-├── shared_icons/             # Cross-OS tray icons + SharedSymbolAssets.cs
+│   └── warpkm/SKILL.md             # Portable cross-agent skill definition
+├── shared_icons/                   # Cross-OS tray icons + SharedSymbolAssets.cs
 ├── config/
-│   └── config.example.json   # Shared ~/.config/warpkm/config.json schema (RFC 5737/6598 examples)
-├── .github/workflows/ci.yml  # Automated Go, .NET 8, Python self-test & PII hygiene CI
-├── llms.txt                  # Machine-readable AI discovery index
-├── AGENTS.md                 # Developer / coding-agent quick context
-├── SECURITY.md               # Security model & vulnerability reporting
-├── CONTRIBUTING.md           # Contribution guide
-└── LICENSE                   # MIT License
+│   └── config.example.json         # Shared ~/.config/warpkm/config.json schema (RFC 5737/6598 examples)
+├── .github/
+│   ├── ISSUE_TEMPLATE/session-goal.yml  # Structured multi-pillar session goal issue form
+│   └── workflows/ci.yml            # Automated Go, .NET 8, Python 4-pillar self-test & hygiene CI
+├── llms.txt                        # Machine-readable AI discovery index
+├── AGENTS.md                       # Developer / coding-agent context
+├── SECURITY.md                     # Security model & vulnerability reporting
+├── CONTRIBUTING.md                 # Contribution guide
+└── LICENSE                         # MIT License
 ```
 
 ---
@@ -221,49 +219,52 @@ warpkm/
 
 | Platform | Required | Optional |
 |---|---|---|
-| **macOS** | macOS 14+ (Apple Silicon), Xcode Command Line Tools (`swiftc`), Go 1.24+ | `adb` (Android UHID daemon bootstrap), USB4/TB4 cable |
-| **Windows 11** | Windows 11 (x64), [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (or .NET 8 SDK to build) | Android Platform-Tools (`adb`), USB4/TB4 cable |
-| **Linux / Android** | Go 1.24+ (to cross-compile `warpkm-linux` / `warpkm-android`) | `/dev/uhid` access on Android (via ADB shell) |
-| **Python MCP Bridge** | Python 3.9+ (stdlib only — zero `pip install`) | — |
+| **Windows 11** | Windows 11 (x64), [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (or .NET 8 SDK to build) | `adb` (Android UHID), USB4/TB4 cable |
+| **macOS** | macOS 14+ (Apple Silicon), Xcode Command Line Tools (`swiftc`), Go 1.24+ | BetterDisplay CLI (`:55777`), `adb`, USB4/TB4 cable |
+| **Omarchy / NullG Linux (`x86_64` & `aarch64`)** | Go 1.24+ | `ddcutil`, `brightnessctl`, `wlr-randr`/`hyprctl`, `pipewire-pulse` (`pactl`, `parec`) |
+| **Always-On Headless Linux Server (`warpd-zima.service`)** | Go 1.24+ | `vkms` / `WLR_BACKENDS=headless`, Sunshine/QSV, NanoKVM-Pro HDMI EDID |
+| **Android (`/dev/uhid`)** | Go 1.24+ (cross-compile `android_uhid`) | ADB shell access to `/dev/uhid` |
+| **Python MCP Server** | Python 3.9+ (stdlib only — zero `pip install`) | — |
 
 ### 2. Build & Run
 
 #### Windows 11 (`WarpKMWin`)
 ```powershell
-git clone https://github.com/mischa-thisness/warpkm.git
-cd warpkm\windows
+git clone https://github.com/mischa-thisness/warp.git
+cd warp\windows
+dotnet build .\WarpKMWin\WarpKMWin.csproj -c Release
 .\build.ps1
 .\WarpKMWin\publish\WarpKMWin.exe --tray
 ```
-*(Allow `UDP 48890` inbound on your Private network in Windows Defender Firewall for peer heartbeats and input handoff.)*
 
-#### macOS (`WarpKM.app`) + Cross-Compiled Go Peers
+#### macOS (`WarpKM.app`) + Cross-Compiled Go Daemons
 ```bash
-git clone https://github.com/mischa-thisness/warpkm.git
-cd warpkm/macos
+git clone https://github.com/mischa-thisness/warp.git
+cd warp/macos
 ./build.sh
 open /Applications/WarpKM.app
 ```
-> **Automatic USB4 / Thunderbolt 4 Direct Link (`~0.65 ms`):** Keep **Transport** set to **`Auto`** (`USB4 → LAN → Tailscale`) on both hosts so WarpKM automatically upgrades to bidirectionally verified USB4 whenever a TB4/USB4 cable is plugged in and fails over seamlessly when unplugged. On macOS, run `sudo ./macos/scripts/warpkm-usb4-autoip.sh --install` once to keep **Thunderbolt Bridge** enabled at `10.99.99.1/30` (with jumbo MTU 9000, `tso=0`, and a 30 s VPN route-guard interval); on Windows, run `windows/scripts/warpkm-usb4-autoip.ps1` (or elevated `WarpKMWin`) to auto-assign `10.99.99.2/30`.
->
-> **macOS Accessibility TCC Note:** `macos/build.sh` automatically signs with an installed `Apple Development:` identity (or `WARPKM_CODESIGN_IDENTITY`) to preserve macOS Accessibility TCC trust across rebuilds. If falling back to ad-hoc signing (`-`), rebuilding `/Applications/WarpKM.app` changes its CDHash and requires re-enabling `WarpKM.app` in **System Settings → Privacy & Security → Accessibility**. To rebuild only the Android UHID Go binary without touching `WarpKM.app`:
-> ```bash
-> cd peer
-> GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags android_uhid -ldflags "-s -w" -o ../dist/warpkm-android .
-> ```
 
-#### Headless Go Peer (Linux / Android / Windows) with Embedded MCP
+#### Linux `warpd` Daemon (Omarchy / NullG / Headless Server)
 ```bash
 cd peer
-go build -o warpkm-peer .
-./warpkm-peer -listen :48890 -peers "usb4:10.99.99.1:48890,lan:192.168.1.20:48890,ts:100.64.0.20:48890" -mcp-http 127.0.0.1:18433
+go test -v ./...
+go build -o warpd .
+./warpd -listen :48890 -mcp-http 127.0.0.1:18433
+```
+Systemd unit templates are provided in [peer/systemd/warpd-omarchy.service](peer/systemd/warpd-omarchy.service) (Wayland + PipeWire desktop user service) and [peer/systemd/warpd-zima.service](peer/systemd/warpd-zima.service) (24/7 always-on headless server Room & Peer coordinator with headless Wayland / `vkms` awareness).
+
+#### Android `/dev/uhid` Peer
+```bash
+cd peer
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags android_uhid -ldflags "-s -w" -o ../dist/warpkm-android .
 ```
 
 ---
 
 ## Configuration (`~/.config/warpkm/config.json`)
 
-All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py`) share the same JSON schema at `~/.config/warpkm/config.json` (with automatic fallback to legacy `~/.warpkm/config.json` or explicit `WARPKM_CONFIG_PATH`). Copy [config/config.example.json](config/config.example.json) to `~/.config/warpkm/config.json` and substitute your own LAN/Tailscale IPs:
+All components (`WarpKMWin`, `WarpKM.app`, `warpd`, `mcp/warp_mcp.py`, and `mcp/warpkm_mcp.py`) share the same JSON schema at `~/.config/warpkm/config.json` (fallback `~/.warpkm/config.json`, override `WARP_CONFIG_PATH` / `WARPKM_CONFIG_PATH`). Copy [config/config.example.json](config/config.example.json) and substitute your local network addresses:
 
 ```json
 {
@@ -273,31 +274,42 @@ All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py
   "Usb4PeerIp": "10.99.99.1",
   "LanPeerIp": "192.168.1.20",
   "TailscalePeerIp": "100.64.0.20",
-  "PixelLanIp": "192.168.1.30",
-  "PixelTailscaleIp": "100.64.0.30",
   "agent_mcp_enabled": true,
   "agent_mcp_port": 18433,
-  "agent_remote_token": "",
-  "agent_allow_input_injection": false
+  "enable_desklux_compat_listener": false,
+  "desklux_compat_port": 18432,
+  "agent_min_nits": 15,
+  "agent_max_nits": 450,
+  "sonos_ip": "192.168.1.50",
+  "beam_link_peer_ip": "192.168.1.20",
+  "agent_max_volume": 50,
+  "ha_url": "http://192.168.1.10:8123",
+  "ha_token": "",
+  "locked_plugs": ["switch.desk_ups_plug"]
 }
 ```
 
 ### Environment Variables
-- `WARPKM_CONFIG_PATH`: Override config file path (used for custom installs and isolated tests).
-- `WARPKM_MCP_PORT`: Override embedded HTTP MCP/REST/SSE port (default `18433`).
-- `WARPKM_MCP_TOKEN`: Optional Bearer token for remote LAN/Tailscale MCP access.
-- `WARPKM_MCP_HOST`: Optional bind address (non-loopback bind is refused unless a Bearer token is set).
-- `WARPKM_URL`: Target HTTP MCP base URL for stdio proxies (default `http://127.0.0.1:18433`).
-- `WARPKM_PEERS`: Default comma-separated peer list for `warpkm-peer` if `-peers` is omitted.
+- `WARP_CONFIG_PATH` / `WARPKM_CONFIG_PATH`: Override config file path.
+- `WARP_MCP_PORT` / `WARPKM_MCP_PORT`: Override embedded HTTP MCP/REST/SSE port (default `18433`).
+- `WARP_MCP_TOKEN` / `WARPKM_MCP_TOKEN`: Optional Bearer token for remote LAN/Tailscale MCP access.
+- `WARP_MCP_HOST` / `WARPKM_MCP_HOST`: Optional bind address (non-loopback bind is refused unless a Bearer token is set).
+- `WARP_URL` / `WARPKM_URL`: Target HTTP MCP base URL for stdio proxies (default `http://127.0.0.1:18433`).
+- `HA_URL` / `HA_TOKEN`: Optional Home Assistant base URL and Long-Lived Access Token (also falls back to `~/.config/homelab/ha_creds.json`).
 
 ---
 
 ## Security Model
 
-- **Strict Peer Allowlists & Replay Defense:** All `WKM1` UDP `:48890` input packets, `WKC1` TCP `:48891` clipboard frames, and `:18433` MCP/REST/SSE control traffic stay strictly on your local network, USB4 P2P cable, or private Tailscale mesh. `UDP :48890` and `TCP :48891` enforce configured-peer source-IP allowlists, and authenticated `WKC1` frames enforce constant-time HMAC-SHA256 verification plus a `±60 s` timestamp freshness window against replay attacks.
+- **Strict Peer Allowlists & Replay Defense:** All `WKM1` UDP `:48890` input packets, `WKC1` TCP `:48891` clipboard frames, `BLNK` UDP `:18422` audio packets, Sonos UPnP `:1400`, Home Assistant REST, and `:18433` MCP/REST/SSE traffic stay strictly on your local network, USB4 P2P cable, or private Tailscale mesh. `WKC1` enforces constant-time HMAC-SHA256 verification plus a `±60 s` replay window.
 - **Loopback-Only Default & Browser CSRF Defense:** The embedded HTTP server binds to `127.0.0.1:18433` by default, rejects any request carrying a browser `Origin:` header (`403 browser_origin_forbidden`), and sets `Cache-Control: no-store`.
-- **Constant-Time Remote Auth & Secret Redaction:** Optional remote agent access requires a constant-time `Authorization: Bearer <token>` match (`agent_remote_token` / `WARPKM_MCP_TOKEN`). `warpkm://config`, `GET /api/v1/config`, and `warp_preferences(action="get")` automatically redact tokens.
-- **Zero-Hijack Input Injection Gate & Kill Switch:** `warp_send_input` is disabled by default (`agent_allow_input_injection: false`) and requires both explicit opt-in config AND `confirm: true` per call. Setting `agent_mcp_enabled: false` immediately returns `503` on all MCP/REST endpoints.
+- **Constant-Time Auth & Automatic Secret Redaction:** Optional remote agent access requires constant-time `Authorization: Bearer <token>` matching. `warpkm://config`, `GET /api/v1/config`, and `warp_preferences(action="get")` automatically redact all `*token*`, `*secret*`, and `*password*` fields (`agent_remote_token`, `ha_token`, `ClipboardToken`).
+- **Safety Ceilings & Hardware Locks:**
+  - `warp_send_input`: disabled by default (`agent_allow_input_injection: false`) and requires explicit `confirm: true`.
+  - `warp_audio_volume`: hard-clamped by `agent_max_volume` (default `50%`).
+  - `warp_display_set_nits`: hard-clamped by `agent_min_nits..agent_max_nits` (`15..450 nits`).
+  - `warp_room_plugs` & whole-room scenes: strictly refuse power-off on any entity listed in `locked_plugs`.
+  - Master kill switch: setting `agent_mcp_enabled: false` immediately returns `503` on all MCP/REST endpoints.
 - **Hardware Panic Release:** `Ctrl + Opt + Cmd + Esc` (macOS) / `Ctrl + Alt + Win + Esc` (Windows) and a 2.5 s peer heartbeat timeout always release stuck keys and cursor grabs.
 
 See [SECURITY.md](SECURITY.md) for the complete threat model and disclosure process.
@@ -306,18 +318,18 @@ See [SECURITY.md](SECURITY.md) for the complete threat model and disclosure proc
 
 ## AI Authorship & Provenance
 
-This project — including its native platform implementations, embedded & stdio MCP/REST/OpenAPI/SSE server, CLI tooling, test suites, CI workflows, and documentation — was generated and built by **Gemini 4 Neon (Extra High / XHigh reasoning effort)** in **Google Antigravity**, under the direction, testing, and architectural review of Mischa.
+This project — including its unified 4-pillar native Windows/macOS/Linux/Android implementations, embedded & stdio MCP/REST/OpenAPI/SSE servers, test suites, CI workflows, and documentation — was generated and built in **Google Antigravity**, under the direction, testing, and architectural review of Mischa.
 
 ---
 
 ## Documentation
 
-- [mcp/README.md](mcp/README.md) — Streamable HTTP & stdio MCP setup, 10 tools, 4 resources, 3 prompts, REST/SSE, and guardrails.
+- [mcp/README.md](mcp/README.md) — Streamable HTTP & stdio MCP setup, 20 tools across 4 pillars, resources, prompts, REST/SSE, and guardrails.
 - [llms.txt](llms.txt) — Concise machine-readable index for LLMs and autonomous coding agents.
 - [AGENTS.md](AGENTS.md) — Quick architecture & codebase orientation for coding agents.
 - [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md) — Drop-in portable AI agent skill.
 - [config/config.example.json](config/config.example.json) — Shared `~/.config/warpkm/config.json` schema.
-- [CHANGELOG.md](CHANGELOG.md) — Release history and notable changes.
+- [CHANGELOG.md](CHANGELOG.md) — Release history (`v0.5.0` through `v1.0.0`).
 - [SECURITY.md](SECURITY.md) — Security posture and vulnerability reporting.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow and test checklist.
 - [LICENSE](LICENSE) — MIT License.
