@@ -1443,10 +1443,14 @@ final class WarpKMAgentServer: @unchecked Sendable {
         toolDef("warp_scene_apply", "Apply Atomic 1-Tap Whole-Room Scene", "Atomically apply Focus, Cinema, or Sleep across Displays, Sound, and Room.", ["scene": ["type": "string", "enum": ["focus", "cinema", "sleep"]], "dry_run": ["type": "boolean"]], required: ["scene"], idempotent: false)
     ]
 
+    private final class AsyncResultBox<V>: @unchecked Sendable {
+        var value: V?
+        init() {}
+    }
+
     private static func runAsyncSync<T: Sendable>(_ op: @escaping @Sendable () async -> T) -> T {
         let sem = DispatchSemaphore(value: 0)
-        final class Box<V>: @unchecked Sendable { var value: V? }
-        let box = Box<T>()
+        let box = AsyncResultBox<T>()
         Task.detached(priority: .userInitiated) {
             box.value = await op()
             sem.signal()

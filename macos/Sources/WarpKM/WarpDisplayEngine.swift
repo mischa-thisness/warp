@@ -180,11 +180,9 @@ final class WarpDisplayEngine: @unchecked Sendable {
     func getStatus() async -> WarpDisplaySnapshot {
         await Task.detached(priority: .utility) { [self] in
             let t0 = Date()
-            stateLock.lock()
-            let rName = encodeQuery(retinaName)
-            let sName = encodeQuery(swiftName)
-            let curTarget = cachedTargetNits
-            stateLock.unlock()
+            let (rName, sName, curTarget) = stateLock.withLock {
+                (encodeQuery(retinaName), encodeQuery(swiftName), cachedTargetNits)
+            }
 
             async let rnReq = betterDisplayRequest("get?name=\(rName)&brightnessNits")
             async let rbReq = betterDisplayRequest("get?name=\(rName)&brightness")
@@ -217,14 +215,15 @@ final class WarpDisplayEngine: @unchecked Sendable {
 
     func setTargetNits(_ requestedNits: Double, onlyDisplay: String? = nil) async -> (ok: Bool, targetNits: Double, detail: String) {
         await Task.detached(priority: .utility) { [self] in
-            stateLock.lock()
-            let bounded = min(max(requestedNits.rounded(), minNits), maxNits)
-            let rName = encodeQuery(retinaName)
-            let sName = encodeQuery(swiftName)
-            let rVal = min(max((bounded * retinaScale).rounded(), 15.0), 500.0)
-            let s01 = min(max(bounded / max(1.0, swiftMaxSdrNits), 0.0), 1.0)
-            cachedTargetNits = bounded
-            stateLock.unlock()
+            let (bounded, rName, sName, rVal, s01) = stateLock.withLock { () -> (Double, String, String, Double, Double) in
+                let b = min(max(requestedNits.rounded(), minNits), maxNits)
+                let rn = encodeQuery(retinaName)
+                let sn = encodeQuery(swiftName)
+                let rv = min(max((b * retinaScale).rounded(), 15.0), 500.0)
+                let s = min(max(b / max(1.0, swiftMaxSdrNits), 0.0), 1.0)
+                cachedTargetNits = b
+                return (b, rn, sn, rv, s)
+            }
 
             let filter = onlyDisplay?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             let doRetina = filter.isEmpty || filter == "retina"
